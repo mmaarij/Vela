@@ -17,6 +17,12 @@
     <img src="https://img.shields.io/badge/Engine-libmpv%20(D3D11)-09090b?style=flat-square" alt="libmpv D3D11" />
     <img src="https://img.shields.io/badge/Stack-Rust%20%2B%20Tauri%20v2%20%2B%20React-09090b?style=flat-square&logo=rust" alt="Rust + Tauri v2 + React" />
   </p>
+
+  <br />
+  <img src="assets/screenshots/home.png" alt="Vela Home Screen" width="100%" />
+  <p>
+    <sub><strong>Home Library:</strong> Frameless obsidian monochrome UI with widescreen <strong>Continue Watching</strong> episode stills, hairline progress bars, instant library search, and automatic poster grids.</sub>
+  </p>
 </div>
 
 ---
@@ -29,6 +35,30 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 - **Zero media server required:** Point Vela directly at local folders, WebDAV shares, or SFTP servers.
 - **Plays everything:** MKV, HEVC/H.265, AV1, 4K HDR / Dolby Vision, Atmos / TrueHD / DTS-HD, and ASS / PGS / SRT subtitles via native `libmpv` with D3D11 hardware decoding.
 - **Lightweight and sleek:** Frameless obsidian monochrome UI, low memory footprint, and instant startup.
+
+---
+
+## Screenshots
+
+### Native Player & Skip Intro
+![Vela Player with Skip Intro](assets/screenshots/player-skip-intro.png)
+*Hardware-accelerated `libmpv` playback behind a frameless floating HUD featuring chapter-aware **Skip Intro**, quick seek/volume controls, in-player episode list, audio and subtitle track pickers, and playback speed control.*
+
+### Up Next & Autoplay Next Episode
+![Vela Player Up Next Countdown](assets/screenshots/player-up-next.png)
+*Automatic credits detection displays an **Up Next** card with the next episode preview still, a live countdown bar to auto-advance, and a **Watch Credits** dismiss button.*
+
+### Movies Library
+![Vela Movies Library](assets/screenshots/movies.png)
+*Automatic movie detection and artwork matching with release years, fast search filtering, and one-click access to detail views and Fix Match.*
+
+### TV Shows Library
+![Vela TV Shows Library](assets/screenshots/tv-shows.png)
+*Series files are automatically parsed and grouped by show, season, and episode count (`Seasons` and `Eps`) with rich poster artwork.*
+
+### Media Sources (Local, WebDAV & SFTP)
+![Vela Sources Management](assets/screenshots/sources.png)
+*Connect local drives, WebDAV shares, and SFTP seedboxes in one place. Credentials are stored natively in Windows Credential Manager and streamed over Vela's internal HTTP range proxy.*
 
 ---
 
