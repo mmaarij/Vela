@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   Pause,
   RotateCcw,
   RotateCw,
+  SkipForward,
   Volume2,
   VolumeX,
   Maximize,
@@ -21,10 +22,12 @@ import {
   Square,
   X,
 } from "lucide-react";
-import type { ActivePlayback, MpvTrack } from "../types";
+import type { ActivePlayback, MediaItem, MpvChapter, MpvTrack } from "../types";
 import {
   addExternalSubtitle,
+  fetchChapterList,
   fetchTrackList,
+  getMpvProperty,
   loadVideoFile,
   onMpvFileLoaded,
   onMpvProperty,
@@ -34,6 +37,8 @@ import {
   setMute,
   setSpeed,
   setSubtitleDelay,
+  setSubtitlePosition,
+  setSubtitleScale,
   setSubtitleTrack,
   setVolume,
   stopVideo,
@@ -44,6 +49,7 @@ import { SubtitleSearchModal } from "./SubtitleSearchModal";
 
 interface PlayerOverlayProps {
   playback: ActivePlayback;
+  onPlayNext?: (nextItem: MediaItem) => void;
   onClose: () => void;
 }
 
@@ -60,9 +66,60 @@ function formatTime(secs: number): string {
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SUB_SCALE_KEY = "vela:sub-scale";
+const SUB_POS_KEY = "vela:sub-pos";
+const AUTOPLAY_NEXT_KEY = "vela:autoplay-next";
+const SKIP_INTRO_KEY = "vela:skip-intro";
+const UP_NEXT_COUNTDOWN_SECS = 10;
+
+const RECAP_CHAPTER_RE = /\b(recap|previously(?:\s+on)?|summary|last\s+time)\b/i;
+const INTRO_CHAPTER_RE =
+  /\b(intro|opening|op|title\s*sequence|main\s*titles?|theme\s*song|opening\s*credits?)\b/i;
+const CREDITS_CHAPTER_RE =
+  /\b(credits?|ending|ed|outro|closing|end\s*titles?|preview|next\s*episode)\b/i;
+const GENERIC_CHAPTER_RE = /^(chapter\s*\d+|part\s*\d+|\d+)$/i;
+
+interface SkipSegment {
+  kind: "recap" | "intro";
+  label: string;
+  start: number;
+  end: number;
+}
+
+function loadSavedNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw == null) return fallback;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(min, Math.min(max, parsed));
+  } catch {
+    return fallback;
+  }
+}
+
+function loadSavedBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw == null) return fallback;
+    return raw !== "false";
+  } catch {
+    return fallback;
+  }
+}
+
+function formatEpisodeCode(item: MediaItem): string | null {
+  if (item.season != null && item.episode != null) {
+    return `S${String(item.season).padStart(2, "0")}E${String(
+      item.episode
+    ).padStart(2, "0")}`;
+  }
+  return null;
+}
 
 export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   playback,
+  onPlayNext,
   onClose,
 }) => {
   const [paused, setPaused] = useState(false);
@@ -72,6 +129,18 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [muted, setMutedState] = useState(false);
   const [speed, setSpeedState] = useState(1);
   const [subDelay, setSubDelayState] = useState(0);
+  const [subScale, setSubScaleState] = useState(() =>
+    loadSavedNumber(SUB_SCALE_KEY, 1.0, 0.5, 2.0)
+  );
+  const [subPos, setSubPosState] = useState(() =>
+    loadSavedNumber(SUB_POS_KEY, 100, 0, 100)
+  );
+  const [autoplayNext] = useState(() =>
+    loadSavedBool(AUTOPLAY_NEXT_KEY, true)
+  );
+  const [skipIntroEnabled] = useState(() =>
+    loadSavedBool(SKIP_INTRO_KEY, true)
+  );
   const [buffering, setBuffering] = useState(true);
   const [videoReady, setVideoReady] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -79,6 +148,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [tracks, setTracks] = useState<MpvTrack[]>([]);
+  const [chapters, setChapters] = useState<MpvChapter[]>([]);
   const [activeAudioId, setActiveAudioId] = useState<string>("1");
   const [activeSubId, setActiveSubId] = useState<string>("no");
   const [openMenu, setOpenMenu] = useState<"audio" | "sub" | "speed" | null>(
@@ -87,10 +157,19 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [showSubSearch, setShowSubSearch] = useState(false);
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekPreview, setSeekPreview] = useState(0);
+  const [eofReached, setEofReached] = useState(false);
+  const [dismissedSkipKinds, setDismissedSkipKinds] = useState<
+    Record<string, boolean>
+  >({});
+  const [upNextCancelled, setUpNextCancelled] = useState(false);
+  const [upNextCountdown, setUpNextCountdown] = useState(
+    UP_NEXT_COUNTDOWN_SECS
+  );
 
   const hideTimerRef = useRef<number | null>(null);
   const timeRef = useRef(0);
   const durationRef = useRef(0);
+  const playingNextRef = useRef(false);
 
   useEffect(() => {
     timeRef.current = timePos;
@@ -154,6 +233,18 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
   }, [onClose, playback.filePath]);
 
+  const handlePlayNext = useCallback(async () => {
+    if (!playback.nextEpisode || !onPlayNext || playingNextRef.current) return;
+    playingNextRef.current = true;
+    const total = durationRef.current > 0 ? durationRef.current : timeRef.current;
+    if (total > 0) {
+      await savePlaybackProgress(playback.filePath, total, total).catch(
+        () => {}
+      );
+    }
+    onPlayNext(playback.nextEpisode);
+  }, [onPlayNext, playback.filePath, playback.nextEpisode]);
+
   const handleToggleFullscreen = useCallback(async () => {
     try {
       const win = getCurrentWindow();
@@ -186,6 +277,44 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     flashBanner(`Subtitle delay: ${next >= 0 ? `+${next}` : next}s`);
   };
 
+  const handleSubScaleChange = (next: number) => {
+    const rounded = Math.round(next * 20) / 20;
+    setSubScaleState(rounded);
+    try {
+      window.localStorage.setItem(SUB_SCALE_KEY, String(rounded));
+    } catch {
+      // ignore storage errors
+    }
+    setSubtitleScale(rounded).catch(() => {});
+  };
+
+  const handleSubPosChange = (next: number) => {
+    const rounded = Math.max(0, Math.min(100, Math.round(next)));
+    setSubPosState(rounded);
+    try {
+      window.localStorage.setItem(SUB_POS_KEY, String(rounded));
+    } catch {
+      // ignore storage errors
+    }
+    setSubtitlePosition(rounded).catch(() => {});
+  };
+
+  const handleResetSubtitleStyle = () => {
+    setSubDelayState(0);
+    setSubScaleState(1.0);
+    setSubPosState(100);
+    try {
+      window.localStorage.setItem(SUB_SCALE_KEY, "1");
+      window.localStorage.setItem(SUB_POS_KEY, "100");
+    } catch {
+      // ignore
+    }
+    setSubtitleDelay(0).catch(() => {});
+    setSubtitleScale(1.0).catch(() => {});
+    setSubtitlePosition(100).catch(() => {});
+    flashBanner("Subtitle appearance reset");
+  };
+
   useEffect(() => {
     if (videoReady && !errorMsg) {
       document.documentElement.classList.add("vela-playing");
@@ -201,12 +330,74 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     let mounted = true;
     let unlistenProp: (() => void) | null = null;
     let unlistenLoaded: (() => void) | null = null;
+    let readyFallbackTimer: number | null = null;
+
+    let isFileLoaded = false;
+    let isVoConfigured = false;
+    let isSeekingStream = false;
+    let isCoreIdle = true;
+    let isPausedForCache = false;
+    let hasRevealedVideo = false;
+    let firstTimeAfterLoad: number | null = null;
+
+    const clearReadyTimer = () => {
+      if (readyFallbackTimer != null) {
+        window.clearTimeout(readyFallbackTimer);
+        readyFallbackTimer = null;
+      }
+    };
+
+    const revealVideo = () => {
+      if (!mounted || hasRevealedVideo) return;
+      hasRevealedVideo = true;
+      clearReadyTimer();
+      setVideoReady(true);
+      setBuffering(isPausedForCache);
+    };
+
+    const evaluateVideoReady = (timeTicked: boolean) => {
+      if (!mounted || hasRevealedVideo) return;
+      const pipelineReady =
+        isFileLoaded && isVoConfigured && !isSeekingStream && !isCoreIdle && !isPausedForCache;
+
+      if (!pipelineReady) {
+        clearReadyTimer();
+        return;
+      }
+
+      if (timeTicked) {
+        revealVideo();
+      } else if (readyFallbackTimer == null) {
+        // Fallback in case playback is paused right on the first presented frame
+        readyFallbackTimer = window.setTimeout(() => {
+          readyFallbackTimer = null;
+          if (
+            mounted &&
+            !hasRevealedVideo &&
+            isFileLoaded &&
+            isVoConfigured &&
+            !isSeekingStream &&
+            !isPausedForCache
+          ) {
+            revealVideo();
+          }
+        }, 300);
+      }
+    };
 
     async function boot() {
+      playingNextRef.current = false;
       setErrorMsg(null);
       setBuffering(true);
       setVideoReady(false);
       setSubDelayState(0);
+      setChapters([]);
+      setEofReached(false);
+      setDismissedSkipKinds({});
+      setUpNextCancelled(false);
+      setUpNextCountdown(UP_NEXT_COUNTDOWN_SECS);
+      setTimePos(playback.resumePosition ?? 0);
+      setDuration(0);
       try {
         unlistenProp = await onMpvProperty(({ name, value }) => {
           if (!mounted) return;
@@ -215,13 +406,42 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               setPaused(Boolean(value));
               break;
             case "vo-configured":
-              if (Boolean(value)) setVideoReady(true);
+              isVoConfigured = Boolean(value);
+              evaluateVideoReady(false);
+              break;
+            case "seeking":
+              isSeekingStream = Boolean(value);
+              if (isSeekingStream && !hasRevealedVideo) {
+                firstTimeAfterLoad = null;
+              }
+              if (hasRevealedVideo) {
+                setBuffering(isSeekingStream || isPausedForCache);
+              } else {
+                evaluateVideoReady(false);
+              }
+              break;
+            case "core-idle":
+              isCoreIdle = Boolean(value);
+              if (isCoreIdle && !hasRevealedVideo) {
+                firstTimeAfterLoad = null;
+              }
+              evaluateVideoReady(false);
               break;
             case "time-pos":
               if (typeof value === "number") {
                 setTimePos(value);
-                setBuffering(false);
-                if (value > 0) setVideoReady(true);
+                if (
+                  isFileLoaded &&
+                  !isSeekingStream &&
+                  !isCoreIdle &&
+                  !hasRevealedVideo
+                ) {
+                  if (firstTimeAfterLoad == null) {
+                    firstTimeAfterLoad = value;
+                  } else if (Math.abs(value - firstTimeAfterLoad) >= 0.03) {
+                    evaluateVideoReady(true);
+                  }
+                }
               }
               break;
             case "duration":
@@ -237,7 +457,15 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               if (typeof value === "number") setSpeedState(value);
               break;
             case "paused-for-cache":
-              setBuffering(Boolean(value));
+              isPausedForCache = Boolean(value);
+              if (hasRevealedVideo) {
+                setBuffering(isPausedForCache || isSeekingStream);
+              } else {
+                evaluateVideoReady(false);
+              }
+              break;
+            case "eof-reached":
+              setEofReached(Boolean(value));
               break;
             case "aid":
               setActiveAudioId(String(value ?? "no"));
@@ -250,8 +478,36 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
         unlistenLoaded = await onMpvFileLoaded(() => {
           if (!mounted) return;
-          setBuffering(false);
+          isFileLoaded = true;
+          firstTimeAfterLoad = null;
+          setEofReached(false);
           refreshTracks();
+          fetchChapterList()
+            .then((list) => {
+              if (mounted) setChapters(list);
+            })
+            .catch(() => {});
+          // Check live pipeline state in case VO was already configured (e.g. episode switch)
+          Promise.all([
+            getMpvProperty("vo-configured"),
+            getMpvProperty("seeking"),
+            getMpvProperty("core-idle"),
+          ])
+            .then(([vo, seeking, idle]) => {
+              if (!mounted) return;
+              if (vo === "yes") isVoConfigured = true;
+              if (seeking != null) isSeekingStream = seeking === "yes";
+              if (idle != null) isCoreIdle = idle === "yes";
+              evaluateVideoReady(false);
+            })
+            .catch(() => {});
+          // Re-apply user's saved subtitle font size & vertical placement
+          setSubtitleScale(loadSavedNumber(SUB_SCALE_KEY, 1.0, 0.5, 2.0)).catch(
+            () => {}
+          );
+          setSubtitlePosition(loadSavedNumber(SUB_POS_KEY, 100, 0, 100)).catch(
+            () => {}
+          );
         });
 
         await loadVideoFile(
@@ -288,6 +544,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
     return () => {
       mounted = false;
+      clearReadyTimer();
       window.clearInterval(saveInterval);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (unlistenProp) unlistenProp();
@@ -326,6 +583,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         handleToggleFullscreen();
+      } else if (e.shiftKey && (e.key === "N" || e.key === "n")) {
+        if (playback.nextEpisode && onPlayNext) {
+          e.preventDefault();
+          handlePlayNext();
+        }
       } else if (e.key === "Escape") {
         e.preventDefault();
         if (openMenu) {
@@ -348,9 +610,213 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     openMenu,
     showSubSearch,
     handleClose,
+    handlePlayNext,
     handleToggleFullscreen,
+    onPlayNext,
+    playback.nextEpisode,
     scheduleHideControls,
   ]);
+
+  // Analyze embedded MKV/MP4 chapters for Recap, Intro/OP, and Credits markers
+  const chapterMarkers = useMemo(() => {
+    const sorted = [...chapters]
+      .filter((c) => typeof c.time === "number" && Number.isFinite(c.time))
+      .sort((a, b) => a.time - b.time);
+
+    let recap: SkipSegment | null = null;
+    let intro: SkipSegment | null = null;
+    let creditsStart: number | null = null;
+    let hasCreditsChapter = false;
+
+    for (let i = 0; i < sorted.length; i++) {
+      const ch = sorted[i];
+      const title = (ch.title ?? "").trim();
+      const start = Math.max(0, ch.time);
+      const end =
+        i + 1 < sorted.length
+          ? sorted[i + 1].time
+          : duration > 0
+          ? duration
+          : start;
+      const len = end - start;
+
+      if (!recap && title && RECAP_CHAPTER_RE.test(title) && start < 600 && len >= 10 && len <= 240) {
+        recap = { kind: "recap", label: "Skip Recap", start, end };
+        continue;
+      }
+
+      if (
+        !intro &&
+        title &&
+        INTRO_CHAPTER_RE.test(title) &&
+        start < 900 &&
+        (duration <= 0 || start < duration * 0.45) &&
+        len >= 10 &&
+        len <= 210
+      ) {
+        intro = { kind: "intro", label: "Skip Intro", start, end };
+        continue;
+      }
+
+      if (
+        title &&
+        CREDITS_CHAPTER_RE.test(title) &&
+        duration > 0 &&
+        start >= duration * 0.65 &&
+        start < duration - 5
+      ) {
+        creditsStart = start;
+        hasCreditsChapter = true;
+      }
+    }
+
+    // Fallback for TV/anime MKVs with unnamed chapters: classic 70-110s OP in first 5 minutes
+    if (!intro && playback.isTvEpisode && sorted.length >= 3 && duration > 600) {
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const ch = sorted[i];
+        const title = (ch.title ?? "").trim();
+        const start = Math.max(0, ch.time);
+        const end = sorted[i + 1].time;
+        const len = end - start;
+        const isGeneric = !title || GENERIC_CHAPTER_RE.test(title);
+        if (isGeneric && start <= 300 && len >= 70 && len <= 110) {
+          intro = { kind: "intro", label: "Skip Intro", start, end };
+          break;
+        }
+      }
+    }
+
+    // Fallback credits detection for TV episodes without named credits chapters
+    if (creditsStart == null && playback.isTvEpisode && duration > 0) {
+      if (sorted.length >= 3) {
+        const lastCh = sorted[sorted.length - 1];
+        const tailLen = duration - lastCh.time;
+        if (tailLen >= 20 && tailLen <= 165) {
+          creditsStart = lastCh.time;
+          hasCreditsChapter = true;
+        }
+      }
+      if (creditsStart == null) {
+        creditsStart = duration > 180 ? duration - 45 : Math.max(0, duration - 15);
+      }
+    }
+
+    return { sorted, recap, intro, creditsStart, hasCreditsChapter };
+  }, [chapters, duration, playback.isTvEpisode]);
+
+  const activeSkipPrompt = useMemo<{
+    kind: "recap" | "intro";
+    label: string;
+    targetTime: number;
+  } | null>(() => {
+    if (!skipIntroEnabled || !videoReady || errorMsg || duration <= 0) {
+      return null;
+    }
+
+    const { recap, intro, sorted } = chapterMarkers;
+
+    if (
+      recap &&
+      !dismissedSkipKinds.recap &&
+      timePos >= recap.start &&
+      timePos < recap.end - 1.5
+    ) {
+      return { kind: "recap", label: recap.label, targetTime: recap.end };
+    }
+
+    if (
+      intro &&
+      !dismissedSkipKinds.intro &&
+      timePos >= intro.start &&
+      timePos < intro.end - 1.5
+    ) {
+      return { kind: "intro", label: intro.label, targetTime: intro.end };
+    }
+
+    // Heuristic Skip Intro fallback for TV episodes that have no intro chapter marker
+    if (
+      !intro &&
+      playback.isTvEpisode &&
+      duration >= 900 &&
+      !dismissedSkipKinds.intro &&
+      timePos >= 15 &&
+      timePos <= 210
+    ) {
+      const nextBoundary = sorted.find(
+        (c) => c.time >= timePos + 30 && c.time <= timePos + 130
+      );
+      const targetTime = nextBoundary
+        ? nextBoundary.time
+        : Math.min(duration - 5, timePos + 85);
+      return { kind: "intro", label: "Skip Intro", targetTime };
+    }
+
+    return null;
+  }, [
+    chapterMarkers,
+    dismissedSkipKinds.intro,
+    dismissedSkipKinds.recap,
+    duration,
+    errorMsg,
+    playback.isTvEpisode,
+    skipIntroEnabled,
+    timePos,
+    videoReady,
+  ]);
+
+  const inCreditsZone = Boolean(
+    playback.nextEpisode &&
+      onPlayNext &&
+      videoReady &&
+      !errorMsg &&
+      duration > 0 &&
+      (eofReached ||
+        (chapterMarkers.creditsStart != null &&
+          timePos >= chapterMarkers.creditsStart))
+  );
+
+  const showUpNextCard = inCreditsZone && !upNextCancelled;
+
+  // Reset countdown whenever we leave the credits zone (e.g. user scrubbed back)
+  useEffect(() => {
+    if (!inCreditsZone) {
+      setUpNextCountdown(UP_NEXT_COUNTDOWN_SECS);
+    }
+  }, [inCreditsZone]);
+
+  // Countdown tick for Netflix-style Autoplay Next Episode
+  useEffect(() => {
+    if (!showUpNextCard || !autoplayNext) return;
+    if (paused && !eofReached) return;
+
+    if (upNextCountdown <= 0) {
+      handlePlayNext();
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      setUpNextCountdown((c) => Math.max(0, c - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [
+    autoplayNext,
+    eofReached,
+    handlePlayNext,
+    paused,
+    showUpNextCard,
+    upNextCountdown,
+  ]);
+
+  const handleSkipPrompt = () => {
+    if (!activeSkipPrompt) return;
+    const { kind, label, targetTime } = activeSkipPrompt;
+    setDismissedSkipKinds((prev) => ({ ...prev, [kind]: true }));
+    setTimePos(targetTime);
+    seekAbsolute(targetTime).catch(() => {});
+    flashBanner(
+      label === "Skip Recap" ? "Skipped recap" : "Skipped intro"
+    );
+  };
 
   const audioTracks = tracks.filter((t) => t.type === "audio");
   const subTracks = tracks.filter((t) => t.type === "sub");
@@ -488,6 +954,132 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         ) : null}
       </div>
 
+      {/* Netflix-style floating Skip Intro / Recap & Skip Credits / Up Next overlays */}
+      {!errorMsg && !showSubSearch && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className={`fixed right-8 z-50 flex flex-col items-end gap-3 transition-all duration-300 ${
+            controlsVisible ? "bottom-36" : "bottom-10"
+          }`}
+        >
+          {activeSkipPrompt && !showUpNextCard && (
+            <div className="flex items-center rounded-xl bg-zinc-950/90 backdrop-blur-2xl border border-white/20 shadow-2xl overflow-hidden">
+              <button
+                type="button"
+                onClick={handleSkipPrompt}
+                className="flex items-center gap-2.5 pl-4 pr-3.5 py-2.5 text-[13px] font-semibold tracking-[-0.01em] text-white hover:bg-white hover:text-zinc-950 transition-colors"
+              >
+                <SkipForward className="w-4 h-4" />
+                <span>{activeSkipPrompt.label}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setDismissedSkipKinds((prev) => ({
+                    ...prev,
+                    [activeSkipPrompt.kind]: true,
+                  }))
+                }
+                className="px-2.5 py-2.5 border-l border-white/[0.12] text-zinc-400 hover:text-white hover:bg-white/[0.1] transition-colors"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {showUpNextCard && playback.nextEpisode && (
+            <div className="w-[360px] rounded-2xl bg-zinc-950/92 backdrop-blur-2xl border border-white/[0.14] shadow-2xl overflow-hidden">
+              <div className="flex gap-3.5 p-3.5">
+                {(playback.nextEpisode.still_url ||
+                  playback.nextEpisode.backdrop_url) && (
+                  <div className="relative w-28 aspect-video rounded-lg overflow-hidden bg-vela-elevated border border-white/[0.08] shrink-0">
+                    <img
+                      src={
+                        playback.nextEpisode.still_url ||
+                        playback.nextEpisode.backdrop_url ||
+                        ""
+                      }
+                      alt=""
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 flex flex-col justify-center">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                    <span>
+                      Up Next
+                      {formatEpisodeCode(playback.nextEpisode)
+                        ? ` · ${formatEpisodeCode(playback.nextEpisode)}`
+                        : ""}
+                    </span>
+                    {autoplayNext && (
+                      <span className="text-zinc-200 tabular-nums">
+                        {paused && !eofReached
+                          ? "Paused"
+                          : `${upNextCountdown}s`}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[13px] font-semibold text-white truncate mt-1">
+                    {playback.nextEpisode.episode_title ||
+                      playback.nextEpisode.title}
+                  </p>
+                  {playback.nextEpisode.episode_title && (
+                    <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                      {playback.nextEpisode.title}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 px-3.5 pb-3.5">
+                <button
+                  type="button"
+                  onClick={handlePlayNext}
+                  className="flex-1 flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-[12px] font-semibold transition-colors"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>
+                    {eofReached
+                      ? "Play Next Episode"
+                      : chapterMarkers.hasCreditsChapter
+                      ? "Skip Credits"
+                      : "Next Episode"}
+                    {autoplayNext && !(paused && !eofReached)
+                      ? ` (${upNextCountdown})`
+                      : ""}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUpNextCancelled(true)}
+                  className="px-3 py-2 rounded-lg bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.08] text-[12px] font-medium text-zinc-200 transition-colors"
+                >
+                  {eofReached ? "Stay" : "Watch Credits"}
+                </button>
+              </div>
+
+              {autoplayNext && (
+                <div className="h-[2px] w-full bg-white/[0.08]">
+                  <div
+                    className="h-full bg-white transition-all duration-1000 ease-linear"
+                    style={{
+                      width: `${
+                        ((UP_NEXT_COUNTDOWN_SECS - upNextCountdown) /
+                          UP_NEXT_COUNTDOWN_SECS) *
+                        100
+                      }%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Bottom sleek pill HUD */}
       <div
         onClick={(e) => e.stopPropagation()}
@@ -592,6 +1184,17 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               >
                 <RotateCw className="w-4 h-4" />
               </button>
+              {playback.nextEpisode && onPlayNext && (
+                <button
+                  onClick={handlePlayNext}
+                  className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors"
+                  title={`Next Episode (Shift+N): ${
+                    formatEpisodeCode(playback.nextEpisode) ?? ""
+                  } ${playback.nextEpisode.episode_title || playback.nextEpisode.title}`.trim()}
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             {/* Right: Audio, Subtitles, Speed, Fullscreen */}
@@ -748,26 +1351,89 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                     })}
                   </div>
 
-                  {/* Timing Delay */}
-                  <div className="flex items-center justify-between px-2 pt-2 border-t border-white/[0.08] text-[11px] text-zinc-400">
-                    <span>Timing</span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => adjustSubDelay(-0.5)}
-                        className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-200 font-mono"
-                      >
-                        -0.5s
-                      </button>
-                      <span className="font-mono w-10 text-center text-white tabular-nums">
-                        {subDelay >= 0 ? `+${subDelay}` : subDelay}s
-                      </span>
-                      <button
-                        onClick={() => adjustSubDelay(0.5)}
-                        className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-200 font-mono"
-                      >
-                        +0.5s
-                      </button>
+                  {/* Subtitle Timing, Size & Vertical Placement */}
+                  <div className="px-2 pt-2.5 border-t border-white/[0.08] space-y-2.5 text-[11px] text-zinc-400">
+                    <div className="flex items-center justify-between">
+                      <span>Timing</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => adjustSubDelay(-0.5)}
+                          className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-200 font-mono"
+                        >
+                          -0.5s
+                        </button>
+                        <span className="font-mono w-10 text-center text-white tabular-nums">
+                          {subDelay >= 0 ? `+${subDelay}` : subDelay}s
+                        </span>
+                        <button
+                          onClick={() => adjustSubDelay(0.5)}
+                          className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.14] text-zinc-200 font-mono"
+                        >
+                          +0.5s
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Font Size Slider */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span>Font Size</span>
+                        <span className="font-mono text-zinc-200 tabular-nums">
+                          {Math.round(subScale * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={2.0}
+                        step={0.05}
+                        value={subScale}
+                        onChange={(e) =>
+                          handleSubScaleChange(Number(e.target.value))
+                        }
+                        style={{
+                          background: `linear-gradient(to right, #ffffff ${
+                            ((subScale - 0.5) / 1.5) * 100
+                          }%, rgba(255,255,255,0.2) ${
+                            ((subScale - 0.5) / 1.5) * 100
+                          }%)`,
+                        }}
+                        className="vela-slider w-full h-[3px] rounded-full"
+                      />
+                    </div>
+
+                    {/* Vertical Placement Slider */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span>Vertical Position</span>
+                        <span className="font-mono text-zinc-200 tabular-nums">
+                          {subPos === 100 ? "Bottom" : `${subPos}%`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={subPos}
+                        onChange={(e) =>
+                          handleSubPosChange(Number(e.target.value))
+                        }
+                        style={{
+                          background: `linear-gradient(to right, #ffffff ${subPos}%, rgba(255,255,255,0.2) ${subPos}%)`,
+                        }}
+                        className="vela-slider w-full h-[3px] rounded-full"
+                      />
+                    </div>
+
+                    {(subDelay !== 0 || subScale !== 1.0 || subPos !== 100) && (
+                      <button
+                        onClick={handleResetSubtitleStyle}
+                        className="w-full text-center py-1 rounded bg-white/[0.04] hover:bg-white/[0.09] text-[10px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
+                      >
+                        Reset Subtitle Adjustments
+                      </button>
+                    )}
                   </div>
 
                   {/* Load Local & OpenSubtitles Actions */}

@@ -37,6 +37,7 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 ### Native Playback Engine (`libmpv`)
 - Hardware-accelerated D3D11 rendering (`vo=gpu`, `gpu-api=d3d11`, `hwdec=auto-safe`) embedded behind a crisp frameless floating HUD.
 - Live **Audio Track** and **Subtitle Track** switching, playback speed control (`0.5x` to `2x`), and automatic watch-progress saving and resume.
+- **Skip Intro, Skip Recap, Skip Credits & Autoplay Next Episode:** Automatically detects embedded MKV/MP4 chapter markers (with smart TV episode fallbacks) to show Netflix-style Skip Intro/Recap pills and an Up Next countdown card across seasons, both configurable in Settings.
 - 128 MiB demuxer buffering for smooth seeking on high-bitrate 4K remote streams.
 
 ### Automatic Library & Metadata
@@ -55,7 +56,7 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 ### Subtitles
 - Automatic loading of sidecar `.srt`, `.ass`, `.ssa`, `.vtt`, and `.sub` files (including `Subs/` and `Subtitles/` subfolders).
 - Load any local subtitle file live during playback.
-- Built-in **OpenSubtitles.com** search and one-click download/apply directly inside the player HUD, plus live **Subtitle Timing Offset** (`±0.5s`).
+- Built-in **OpenSubtitles.com** search and one-click download/apply directly inside the player HUD, plus live **Subtitle Timing Offset** (`±0.5s`), **Font Size** (`50%` to `200%`), and **Vertical Position** sliders.
 
 ### In-App Auto-Updater
 - Automatically checks GitHub Releases on launch and lets you download, silently install, and relaunch into the latest `1.0.x` release directly inside Vela.
@@ -80,6 +81,7 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 | `←` / `→` | Seek -10s / +10s |
 | `↑` / `↓` | Volume Up / Down |
 | `M` | Mute / Unmute |
+| `Shift + N` | Next Episode (TV shows) |
 | `F` or Double-click | Toggle Fullscreen |
 | `Esc` | Close menu -> Exit fullscreen -> Back to library |
 

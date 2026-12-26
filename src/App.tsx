@@ -75,6 +75,40 @@ function itemSubtitle(item: MediaItem): string {
   return item.year ? String(item.year) : item.file_name;
 }
 
+function findNextEpisode(
+  library: LibraryPayload,
+  current: MediaItem
+): MediaItem | null {
+  if (current.media_type !== "tv") return null;
+
+  const show = library.tv_shows.find(
+    (s) =>
+      (current.tmdb_id != null && s.tmdb_id === current.tmdb_id) ||
+      s.title.toLowerCase() === current.title.toLowerCase()
+  );
+  if (!show) return null;
+
+  const orderedSeasons = [...show.seasons].sort(
+    (a, b) => a.season_number - b.season_number
+  );
+  const flatEpisodes: MediaItem[] = [];
+  for (const season of orderedSeasons) {
+    const sortedEps = [...season.episodes].sort((a, b) => {
+      const ea = a.episode ?? Number.MAX_SAFE_INTEGER;
+      const eb = b.episode ?? Number.MAX_SAFE_INTEGER;
+      if (ea !== eb) return ea - eb;
+      return a.file_name.localeCompare(b.file_name);
+    });
+    flatEpisodes.push(...sortedEps);
+  }
+
+  const idx = flatEpisodes.findIndex(
+    (ep) => ep.id === current.id || ep.file_path === current.file_path
+  );
+  if (idx === -1 || idx + 1 >= flatEpisodes.length) return null;
+  return flatEpisodes[idx + 1];
+}
+
 export const App: React.FC = () => {
   const [section, setSection] = useState<NavSection>("home");
   const [library, setLibrary] = useState<LibraryPayload>(EMPTY_LIBRARY);
@@ -205,30 +239,38 @@ export const App: React.FC = () => {
     };
   }, [refreshData, handleCheckUpdates]);
 
-  const handlePlayItem = useCallback((item: MediaItem) => {
-    const resume =
-      !item.watched && item.position_secs > 5 ? item.position_secs : undefined;
-    setActivePlayback({
-      mediaId: item.id,
-      tmdbId: item.tmdb_id,
-      season: item.season,
-      episode: item.episode,
-      filePath: item.file_path,
-      title: item.title,
-      subtitle:
-        item.media_type === "tv" && item.season != null && item.episode != null
-          ? `S${String(item.season).padStart(2, "0")}E${String(
-              item.episode
-            ).padStart(2, "0")}${
-              item.episode_title ? ` · ${item.episode_title}` : ""
-            }`
-          : item.year
-          ? String(item.year)
-          : item.file_name,
-      badges: itemBadges(item),
-      resumePosition: resume,
-    });
-  }, []);
+  const handlePlayItem = useCallback(
+    (item: MediaItem, options?: { fromStart?: boolean }) => {
+      const resume =
+        !options?.fromStart && !item.watched && item.position_secs > 5
+          ? item.position_secs
+          : undefined;
+      const isTv = item.media_type === "tv";
+      setActivePlayback({
+        mediaId: item.id,
+        tmdbId: item.tmdb_id,
+        season: item.season,
+        episode: item.episode,
+        isTvEpisode: isTv,
+        filePath: item.file_path,
+        title: item.title,
+        subtitle:
+          isTv && item.season != null && item.episode != null
+            ? `S${String(item.season).padStart(2, "0")}E${String(
+                item.episode
+              ).padStart(2, "0")}${
+                item.episode_title ? ` · ${item.episode_title}` : ""
+              }`
+            : item.year
+            ? String(item.year)
+            : item.file_name,
+        badges: itemBadges(item),
+        resumePosition: resume,
+        nextEpisode: isTv ? findNextEpisode(library, item) : null,
+      });
+    },
+    [library]
+  );
 
   const handleOpenFile = useCallback(async () => {
     try {
@@ -327,6 +369,10 @@ export const App: React.FC = () => {
     return (
       <PlayerOverlay
         playback={activePlayback}
+        onPlayNext={(nextItem) => {
+          handlePlayItem(nextItem, { fromStart: true });
+          refreshData();
+        }}
         onClose={() => {
           setActivePlayback(null);
           refreshData();

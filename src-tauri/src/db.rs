@@ -1,7 +1,7 @@
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -120,6 +120,14 @@ pub struct MetadataPatch {
     pub genres: Option<String>,
     pub episode_title: Option<String>,
     pub still_url: Option<String>,
+}
+
+fn tv_show_group_key(item: &MediaItem) -> String {
+    if let Some(tid) = item.tmdb_id {
+        format!("tmdb:{tid}")
+    } else {
+        item.title.to_lowercase()
+    }
 }
 
 fn ensure_column(conn: &Connection, table: &str, column: &str, col_type: &str) -> Result<(), String> {
@@ -611,13 +619,31 @@ impl Database {
         let all_items = self.get_all_media_items()?;
         let total_items = all_items.len();
 
-        let mut continue_watching: Vec<MediaItem> = all_items
+        // Sort all meaningfully played items by most recent first, then keep only
+        // the single most recently played episode per TV show in Continue Watching.
+        // Older episodes keep their saved progress in the DB for the TV show page.
+        let mut played_items: Vec<&MediaItem> = all_items
             .iter()
-            .filter(|m| m.position_secs > 5.0 && !m.watched && m.last_played_at.is_some())
-            .cloned()
+            .filter(|m| m.last_played_at.is_some() && (m.watched || m.position_secs > 5.0))
             .collect();
-        continue_watching.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
-        continue_watching.truncate(12);
+        played_items.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
+
+        let mut seen_shows: HashSet<String> = HashSet::new();
+        let mut continue_watching: Vec<MediaItem> = Vec::new();
+        for item in played_items {
+            if item.media_type == "tv" {
+                let show_key = tv_show_group_key(item);
+                if !seen_shows.insert(show_key) {
+                    continue;
+                }
+            }
+            if !item.watched && item.position_secs > 5.0 {
+                continue_watching.push(item.clone());
+                if continue_watching.len() >= 12 {
+                    break;
+                }
+            }
+        }
 
         let mut recently_added = all_items.clone();
         recently_added.sort_by(|a, b| b.added_at.cmp(&a.added_at));
@@ -628,11 +654,7 @@ impl Database {
 
         for item in all_items {
             if item.media_type == "tv" {
-                let group_key = if let Some(tid) = item.tmdb_id {
-                    format!("tmdb:{tid}")
-                } else {
-                    item.title.to_lowercase()
-                };
+                let group_key = tv_show_group_key(&item);
                 tv_map.entry(group_key).or_default().push(item);
             } else {
                 movies.push(item);
@@ -688,5 +710,76 @@ impl Database {
             tv_shows,
             total_items,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> Database {
+        let dir = std::env::temp_dir().join(format!("vela-db-test-{}", uuid::Uuid::new_v4()));
+        Database::open(&dir.join("vela.db")).expect("open test db")
+    }
+
+    #[test]
+    fn continue_watching_keeps_only_most_recent_episode_per_show() {
+        let db = test_db();
+        let src = db.add_source("Local", "local", "C:\\Shows", "{}").unwrap();
+
+        for (ep, path) in [
+            (1, "C:\\Shows\\The Terror S01E01.mkv"),
+            (3, "C:\\Shows\\The Terror S01E03.mkv"),
+            (8, "C:\\Shows\\The Terror S01E08.mkv"),
+            (9, "C:\\Shows\\The Terror S01E09.mkv"),
+        ] {
+            db.upsert_media_item(&UpsertMediaInput {
+                source_id: src.id,
+                file_path: path,
+                file_name: path,
+                file_size: 1000,
+                modified_at: 0,
+                media_type: "tv",
+                title: "The Terror",
+                year: Some(2018),
+                season: Some(1),
+                episode: Some(ep),
+                resolution: None,
+                codec: None,
+                hdr: None,
+                audio: None,
+            })
+            .unwrap();
+        }
+
+        // Set explicit timestamps so ordering is deterministic
+        {
+            let conn = db.conn.lock().unwrap();
+            for (path, pos, ts) in [
+                ("C:\\Shows\\The Terror S01E01.mkv", 120.0, "2026-01-01T01:00:00Z"),
+                ("C:\\Shows\\The Terror S01E08.mkv", 300.0, "2026-01-01T02:00:00Z"),
+                ("C:\\Shows\\The Terror S01E09.mkv", 600.0, "2026-01-01T03:00:00Z"),
+                ("C:\\Shows\\The Terror S01E03.mkv", 450.0, "2026-01-01T04:00:00Z"),
+            ] {
+                conn.execute(
+                    "UPDATE media_items SET position_secs = ?1, duration_secs = 3000.0, watched = 0, last_played_at = ?2 WHERE file_path = ?3",
+                    params![pos, ts, path],
+                )
+                .unwrap();
+            }
+        }
+
+        let lib = db.get_library().unwrap();
+        assert_eq!(lib.continue_watching.len(), 1);
+        assert_eq!(lib.continue_watching[0].episode, Some(3));
+
+        // Verify all episodes retain their saved progress on the TV show page
+        let show = &lib.tv_shows[0];
+        let eps = &show.seasons[0].episodes;
+        assert_eq!(eps.len(), 4);
+        assert_eq!(eps.iter().find(|e| e.episode == Some(1)).unwrap().position_secs, 120.0);
+        assert_eq!(eps.iter().find(|e| e.episode == Some(8)).unwrap().position_secs, 300.0);
+        assert_eq!(eps.iter().find(|e| e.episode == Some(9)).unwrap().position_secs, 600.0);
+        assert_eq!(eps.iter().find(|e| e.episode == Some(3)).unwrap().position_secs, 450.0);
     }
 }

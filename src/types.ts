@@ -103,11 +103,18 @@ export interface ActivePlayback {
   tmdbId?: number | null;
   season?: number | null;
   episode?: number | null;
+  isTvEpisode?: boolean;
   filePath: string;
   title: string;
   subtitle?: string;
   badges?: string[];
   resumePosition?: number;
+  nextEpisode?: MediaItem | null;
+}
+
+export interface MpvChapter {
+  title?: string;
+  time: number;
 }
 
 export interface TmdbStatus {

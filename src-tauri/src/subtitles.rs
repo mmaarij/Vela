@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 const OS_API_BASE: &str = "https://api.opensubtitles.com/api/v1";
-const OS_USER_AGENT: &str = "Vela v0.1.0";
+const OS_USER_AGENT: &str = "Vela v1.0.0";
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
 const BUILTIN_OPENSUBTITLES_KEY: Option<&str> = option_env!("VELA_OPENSUBTITLES_API_KEY");
+const BUILTIN_OPENSUBTITLES_USER: Option<&str> = option_env!("VELA_OPENSUBTITLES_USERNAME");
+const BUILTIN_OPENSUBTITLES_PASS: Option<&str> = option_env!("VELA_OPENSUBTITLES_PASSWORD");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenSubtitlesStatus {
@@ -107,21 +109,42 @@ pub fn get_api_key(db: &Database) -> Option<String> {
     get_custom_api_key(db).or_else(get_builtin_api_key)
 }
 
+fn get_account_credentials(db: &Database) -> Option<(String, String)> {
+    let custom_user = secrets::get_secret(secrets::OPENSUBTITLES_USER_SECRET)
+        .or_else(|| db.get_setting("opensubtitles_username").ok().flatten())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let custom_pass = secrets::get_secret(secrets::OPENSUBTITLES_PASS_SECRET)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let (Some(u), Some(p)) = (custom_user, custom_pass) {
+        return Some((u, p));
+    }
+
+    let builtin_user = BUILTIN_OPENSUBTITLES_USER
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let builtin_pass = BUILTIN_OPENSUBTITLES_PASS
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    match (builtin_user, builtin_pass) {
+        (Some(u), Some(p)) => Some((u, p)),
+        _ => None,
+    }
+}
+
 pub fn get_status(db: &Database) -> OpenSubtitlesStatus {
     let custom = get_custom_api_key(db).is_some();
     let builtin = !custom && get_builtin_api_key().is_some();
     let configured = custom || builtin;
-    let username = secrets::get_secret(secrets::OPENSUBTITLES_USER_SECRET)
-        .or_else(|| db.get_setting("opensubtitles_username").ok().flatten())
-        .filter(|s| !s.trim().is_empty());
-    let has_pass = secrets::get_secret(secrets::OPENSUBTITLES_PASS_SECRET)
-        .filter(|s| !s.trim().is_empty())
-        .is_some();
+    let creds = get_account_credentials(db);
     OpenSubtitlesStatus {
         configured,
         using_builtin: builtin,
-        has_account: username.is_some() && has_pass,
-        username,
+        has_account: creds.is_some(),
+        username: creds.map(|(u, _)| u),
     }
 }
 
@@ -309,15 +332,10 @@ pub async fn download_subtitle(
 ) -> Result<DownloadedSubtitle, String> {
     let client = Client::new();
 
-    // Use account JWT if user configured optional OpenSubtitles account credentials
-    let jwt = match (
-        secrets::get_secret(secrets::OPENSUBTITLES_USER_SECRET),
-        secrets::get_secret(secrets::OPENSUBTITLES_PASS_SECRET),
-    ) {
-        (Some(u), Some(p)) if !u.is_empty() && !p.is_empty() => {
-            login_jwt(&client, api_key, &u, &p).await.ok()
-        }
-        _ => None,
+    // Use account JWT from custom or built-in OpenSubtitles credentials
+    let jwt = match get_account_credentials(db) {
+        Some((u, p)) => login_jwt(&client, api_key, &u, &p).await.ok(),
+        None => None,
     };
 
     let mut req = client

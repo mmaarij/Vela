@@ -72,6 +72,7 @@ pub fn run() {
             mpv::mpv_set_property,
             mpv::mpv_get_property,
             mpv::mpv_get_tracks,
+            mpv::mpv_get_chapters,
             mpv::mpv_stop,
             mpv::mpv_add_subtitle,
         ])

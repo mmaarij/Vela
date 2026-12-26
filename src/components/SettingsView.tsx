@@ -8,6 +8,7 @@ import {
   Loader2,
   Subtitles,
   Download,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   saveOpenSubtitlesConfig,
@@ -65,6 +66,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ok: boolean;
     text: string;
   } | null>(null);
+
+  const [autoplayNext, setAutoplayNext] = useState(() => {
+    try {
+      return window.localStorage.getItem("vela:autoplay-next") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [showSkipIntro, setShowSkipIntro] = useState(() => {
+    try {
+      return window.localStorage.getItem("vela:skip-intro") !== "false";
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleAutoplayNext = () => {
+    const next = !autoplayNext;
+    setAutoplayNext(next);
+    try {
+      window.localStorage.setItem("vela:autoplay-next", String(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleShowSkipIntro = () => {
+    const next = !showSkipIntro;
+    setShowSkipIntro(next);
+    try {
+      window.localStorage.setItem("vela:skip-intro", String(next));
+    } catch {
+      // ignore
+    }
+  };
 
   const handleSaveTmdb = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,6 +282,81 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{updateError}</span>
           </div>
         )}
+      </div>
+
+      {/* Playback Preferences Card */}
+      <div className="rounded-2xl bg-vela-surface border border-white/[0.07] p-5 space-y-4">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-lg bg-white/[0.06] text-zinc-200 flex items-center justify-center">
+            <SlidersHorizontal className="w-4 h-4" />
+          </div>
+          <div>
+            <h2 className="text-[14px] font-semibold text-white">Playback</h2>
+            <p className="text-[12px] text-zinc-500 mt-0.5">
+              Smart skip buttons and episode continuity
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-3 pt-1">
+          <label className="flex items-center justify-between gap-4 cursor-pointer">
+            <div>
+              <div className="text-[13px] font-medium text-zinc-100">
+                Autoplay Next Episode
+              </div>
+              <div className="text-[12px] text-zinc-500">
+                Show the Up Next countdown during credits and automatically play
+                the next episode
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoplayNext}
+              onClick={toggleAutoplayNext}
+              className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${
+                autoplayNext ? "bg-white" : "bg-white/[0.14]"
+              }`}
+            >
+              <span
+                className={`block w-4 h-4 rounded-full transition-transform absolute top-0.5 ${
+                  autoplayNext
+                    ? "translate-x-5 bg-zinc-950"
+                    : "translate-x-0.5 bg-zinc-300"
+                }`}
+              />
+            </button>
+          </label>
+
+          <label className="flex items-center justify-between gap-4 cursor-pointer pt-3 border-t border-white/[0.06]">
+            <div>
+              <div className="text-[13px] font-medium text-zinc-100">
+                Skip Intro & Recap Buttons
+              </div>
+              <div className="text-[12px] text-zinc-500">
+                Detect intro, recap, and credits chapters (with smart fallback
+                for TV episodes)
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showSkipIntro}
+              onClick={toggleShowSkipIntro}
+              className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${
+                showSkipIntro ? "bg-white" : "bg-white/[0.14]"
+              }`}
+            >
+              <span
+                className={`block w-4 h-4 rounded-full transition-transform absolute top-0.5 ${
+                  showSkipIntro
+                    ? "translate-x-5 bg-zinc-950"
+                    : "translate-x-0.5 bg-zinc-300"
+                }`}
+              />
+            </button>
+          </label>
+        </div>
       </div>
 
       {/* TMDB Metadata Card */}

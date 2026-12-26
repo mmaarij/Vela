@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { MpvTrack } from "../types";
+import type { MpvChapter, MpvTrack } from "../types";
 
 export interface MpvPropertyEvent {
   name: string;
@@ -92,12 +92,45 @@ export async function setSubtitleDelay(seconds: number): Promise<void> {
   });
 }
 
+export async function setSubtitleScale(scale: number): Promise<void> {
+  const clamped = Math.max(0.5, Math.min(2.0, scale));
+  await invoke<void>("mpv_set_property", {
+    name: "sub-scale",
+    value: clamped.toFixed(2),
+  });
+}
+
+export async function setSubtitlePosition(pos: number): Promise<void> {
+  const clamped = Math.max(0, Math.min(100, Math.round(pos)));
+  await invoke<void>("mpv_set_property", {
+    name: "sub-pos",
+    value: String(clamped),
+  });
+}
+
 export async function fetchTrackList(): Promise<MpvTrack[]> {
   try {
     const raw = await invoke<unknown>("mpv_get_tracks");
     return Array.isArray(raw) ? (raw as MpvTrack[]) : [];
   } catch {
     return [];
+  }
+}
+
+export async function fetchChapterList(): Promise<MpvChapter[]> {
+  try {
+    const raw = await invoke<unknown>("mpv_get_chapters");
+    return Array.isArray(raw) ? (raw as MpvChapter[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getMpvProperty(name: string): Promise<string | null> {
+  try {
+    return await invoke<string | null>("mpv_get_property", { name });
+  } catch {
+    return null;
   }
 }
 

@@ -124,6 +124,8 @@ jobs:
           VELA_GITHUB_REPO: ${{ github.repository }}
           VELA_TMDB_API_KEY: ${{ secrets.VELA_TMDB_API_KEY }}
           VELA_OPENSUBTITLES_API_KEY: ${{ secrets.VELA_OPENSUBTITLES_API_KEY }}
+          VELA_OPENSUBTITLES_USERNAME: ${{ secrets.VELA_OPENSUBTITLES_USERNAME }}
+          VELA_OPENSUBTITLES_PASSWORD: ${{ secrets.VELA_OPENSUBTITLES_PASSWORD }}
 
       - name: Build and publish Tauri Windows release (NSIS .exe + MSI)
         uses: tauri-apps/tauri-action@v0
@@ -132,6 +134,8 @@ jobs:
           VELA_GITHUB_REPO: ${{ github.repository }}
           VELA_TMDB_API_KEY: ${{ secrets.VELA_TMDB_API_KEY }}
           VELA_OPENSUBTITLES_API_KEY: ${{ secrets.VELA_OPENSUBTITLES_API_KEY }}
+          VELA_OPENSUBTITLES_USERNAME: ${{ secrets.VELA_OPENSUBTITLES_USERNAME }}
+          VELA_OPENSUBTITLES_PASSWORD: ${{ secrets.VELA_OPENSUBTITLES_PASSWORD }}
         with:
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: "Vela ${{ steps.version.outputs.tag }}"

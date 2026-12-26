@@ -288,6 +288,8 @@ impl MpvState {
         observe(&api, handle, "mute", MPV_FORMAT_FLAG);
         observe(&api, handle, "speed", MPV_FORMAT_DOUBLE);
         observe(&api, handle, "paused-for-cache", MPV_FORMAT_FLAG);
+        observe(&api, handle, "seeking", MPV_FORMAT_FLAG);
+        observe(&api, handle, "core-idle", MPV_FORMAT_FLAG);
         observe(&api, handle, "vo-configured", MPV_FORMAT_FLAG);
         observe(&api, handle, "eof-reached", MPV_FORMAT_FLAG);
         observe(&api, handle, "aid", MPV_FORMAT_STRING);
@@ -531,6 +533,15 @@ pub fn mpv_get_tracks(mpv: State<'_, MpvState>) -> Result<serde_json::Value, Str
     match mpv.get_property("track-list")? {
         Some(json_str) => serde_json::from_str(&json_str)
             .map_err(|e| format!("Failed to parse track-list JSON: {e}")),
+        None => Ok(serde_json::Value::Array(Vec::new())),
+    }
+}
+
+#[tauri::command]
+pub fn mpv_get_chapters(mpv: State<'_, MpvState>) -> Result<serde_json::Value, String> {
+    match mpv.get_property("chapter-list")? {
+        Some(json_str) => serde_json::from_str(&json_str)
+            .map_err(|e| format!("Failed to parse chapter-list JSON: {e}")),
         None => Ok(serde_json::Value::Array(Vec::new())),
     }
 }
