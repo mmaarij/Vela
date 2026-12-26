@@ -1,0 +1,173 @@
+name: Release Windows Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "src/**"
+      - "src-tauri/**"
+      - "assets/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: npm.cmd ci
+
+      - name: Compute next 1.0.x version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git fetch --tags --force
+          $tags = git tag -l "v1.0.*"
+          $maxPatch = -1
+          foreach ($t in $tags) {
+            if ($t -match "^v1\.0\.(\d+)$") {
+              $n = [int]$Matches[1]
+              if ($n -gt $maxPatch) { $maxPatch = $n }
+            }
+          }
+          $nextPatch = $maxPatch + 1
+          $nextVer = "1.0.$nextPatch"
+          $nextTag = "v$nextVer"
+          Write-Host "Computed next release version: $nextTag"
+          "version=$nextVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$nextTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          # Stamp version into package.json, Cargo.toml, and tauri.conf.json for this build
+          $pkg = Get-Content "package.json" -Raw
+          $pkg = [regex]::Replace($pkg, '"version"\s*:\s*"[^"]+"', "`"version`": `"$nextVer`"", 1)
+          Set-Content -Path "package.json" -Value $pkg -NoNewline
+
+          $conf = Get-Content "src-tauri/tauri.conf.json" -Raw
+          $conf = [regex]::Replace($conf, '"version"\s*:\s*"[^"]+"', "`"version`": `"$nextVer`"", 1)
+          Set-Content -Path "src-tauri/tauri.conf.json" -Value $conf -NoNewline
+
+          $cargo = Get-Content "src-tauri/Cargo.toml" -Raw
+          $cargo = [regex]::Replace($cargo, '(?m)^version\s*=\s*"[^"]+"', "version = `"$nextVer`"", 1)
+          Set-Content -Path "src-tauri/Cargo.toml" -Value $cargo -NoNewline
+
+          # Capture latest commit message for release notes
+          $commitMsg = git log -1 --pretty="%s"
+          "notes=$commitMsg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download libmpv-2.dll (LGPL x86_64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "src-tauri/lib" | Out-Null
+          $headers = @{ "User-Agent" = "Vela-CI" }
+          if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
+          $asset = $release.assets | Where-Object {
+            $_.name -match "^mpv-dev-lgpl-x86_64-\d{8}-git-.*\.7z$" -and $_.name -notmatch "v3"
+          } | Select-Object -First 1
+          if (-not $asset) {
+            throw "Could not find standard x86_64 LGPL libmpv asset in zhongfly/mpv-winbuild"
+          }
+          Write-Host "Downloading $($asset.name)..."
+          $archivePath = Join-Path $env:RUNNER_TEMP $asset.name
+          $extractDir = Join-Path $env:RUNNER_TEMP "mpv-extract"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archivePath
+          7z x $archivePath "-o$extractDir" -y | Out-Null
+          $dll = Get-ChildItem -Path $extractDir -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+          if (-not $dll) {
+            throw "libmpv-2.dll not found inside archive"
+          }
+          Copy-Item -Path $dll.FullName -Destination "src-tauri/lib/libmpv-2.dll" -Force
+          Write-Host "Placed libmpv-2.dll ($([math]::Round($dll.Length / 1MB, 1)) MB)"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Rust unit & libmpv tests
+        shell: pwsh
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+        env:
+          VELA_GITHUB_REPO: ${{ github.repository }}
+          VELA_TMDB_API_KEY: ${{ secrets.VELA_TMDB_API_KEY }}
+          VELA_OPENSUBTITLES_API_KEY: ${{ secrets.VELA_OPENSUBTITLES_API_KEY }}
+
+      - name: Build and publish Tauri Windows release (NSIS .exe + MSI)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VELA_GITHUB_REPO: ${{ github.repository }}
+          VELA_TMDB_API_KEY: ${{ secrets.VELA_TMDB_API_KEY }}
+          VELA_OPENSUBTITLES_API_KEY: ${{ secrets.VELA_OPENSUBTITLES_API_KEY }}
+        with:
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: "Vela ${{ steps.version.outputs.tag }}"
+          releaseBody: |
+            Automated Windows build for Vela ${{ steps.version.outputs.tag }}.
+
+            **Latest change:** ${{ steps.version.outputs.notes }}
+
+            ### Downloads
+            - **NSIS Installer (`.exe`)**: Recommended for in-app auto-updates
+            - **MSI Installer (`.msi`)**: Standard Windows installer
+            - **Portable Zip (`.zip`)**: Unzip and run `Vela.exe` directly
+          releaseDraft: false
+          prerelease: false
+
+      - name: Package and attach standalone portable Windows zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ steps.version.outputs.version }}"
+          $tag = "${{ steps.version.outputs.tag }}"
+          $portableDir = "dist-portable/Vela"
+          $zipPath = "dist-portable/Vela_${ver}_x64-portable.zip"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "src-tauri/target/release/vela.exe" "$portableDir/Vela.exe"
+          Copy-Item "src-tauri/lib/libmpv-2.dll" "$portableDir/libmpv-2.dll"
+          Compress-Archive -Path "$portableDir/*" -DestinationPath $zipPath -Force
+          gh release upload $tag $zipPath --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vela-${{ steps.version.outputs.tag }}-Windows-x64
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            dist-portable/*.zip

@@ -1,0 +1,38 @@
+[package]
+name = "vela"
+version = "1.0.0"
+description = "Vela — Modern cinematic media player & library for Windows"
+authors = ["Vela"]
+edition = "2021"
+
+[lib]
+name = "vela_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+walkdir = "2"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+once_cell = "1"
+libloading = "0.8"
+raw-window-handle = "0.6"
+libc = "0.2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
+axum = "0.8"
+quick-xml = "0.37"
+russh = "0.52"
+russh-sftp = "2"
+keyring = { version = "3", features = ["windows-native"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
