@@ -164,6 +164,7 @@ jobs:
           Copy-Item "src-tauri/lib/libmpv-2.dll" "$portableDir/libmpv-2.dll"
           Compress-Archive -Path "$portableDir/*" -DestinationPath $zipPath -Force
           gh release upload $tag $zipPath --clobber
+          gh release edit $tag --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

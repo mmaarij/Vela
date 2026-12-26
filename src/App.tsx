@@ -176,22 +176,23 @@ export const App: React.FC = () => {
   const handleCheckUpdates = useCallback(
     async (silent = false) => {
       setCheckingUpdate(true);
-      if (!silent) setUpdateError(null);
+      setUpdateError(null);
       try {
         const info = await checkForUpdates();
         setUpdateInfo(info);
         if (!silent) {
           if (info.update_available && info.latest_version) {
             showToast(`Update v${info.latest_version} is available`);
-          } else if (!info.repo) {
-            showToast("Updates activate automatically in GitHub release builds");
+          } else if (!info.latest_version) {
+            showToast("No published GitHub releases found yet");
           } else {
             showToast(`Vela v${info.current_version} is up to date`);
           }
         }
       } catch (err) {
+        setUpdateError(String(err));
         if (!silent) {
-          setUpdateError(String(err));
+          showToast("Update check failed (see Settings for details)");
         }
       } finally {
         setCheckingUpdate(false);

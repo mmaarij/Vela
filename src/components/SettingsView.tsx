@@ -209,12 +209,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className={`px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
               updateInfo?.update_available
                 ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/25"
+                : updateError
+                ? "bg-red-500/10 text-red-300 border-red-500/25"
                 : "bg-white/[0.05] text-zinc-400 border-white/[0.08]"
             }`}
           >
-            {updateInfo?.update_available && updateInfo.latest_version
+            {checkingUpdate
+              ? "Checking..."
+              : updateError
+              ? "Check failed"
+              : updateInfo?.update_available && updateInfo.latest_version
               ? `v${updateInfo.latest_version} available`
-              : "Up to date"}
+              : updateInfo?.latest_version
+              ? "Up to date"
+              : "No releases yet"}
           </span>
         </div>
 
@@ -260,7 +268,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {checkingUpdate ? "Checking..." : "Check for Updates"}
           </button>
 
-          {updateInfo?.update_available && updateInfo.download_url && (
+          {updateInfo?.update_available && updateInfo.download_url ? (
             <button
               onClick={onInstallUpdate}
               disabled={updatingApp}
@@ -273,7 +281,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
               {updatingApp ? "Updating..." : "Update & Relaunch"}
             </button>
-          )}
+          ) : updateInfo?.update_available && updateInfo.release_url ? (
+            <a
+              href={updateInfo.release_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-[12px] font-medium transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Open Release Page
+            </a>
+          ) : null}
         </div>
 
         {updateError && (

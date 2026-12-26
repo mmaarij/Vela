@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter};
 
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_GITHUB_REPO: &str = "mmaarij/Vela";
 const BUILTIN_GITHUB_REPO: Option<&str> = option_env!("VELA_GITHUB_REPO");
 const USER_AGENT: &str = "Vela-Updater/1.0";
 
@@ -33,6 +34,10 @@ pub struct UpdateProgress {
 #[derive(Deserialize)]
 struct GithubRelease {
     tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     body: Option<String>,
     html_url: String,
     #[serde(default)]
@@ -45,10 +50,11 @@ struct GithubAsset {
     browser_download_url: String,
 }
 
-pub fn get_github_repo() -> Option<String> {
+pub fn get_github_repo() -> String {
     BUILTIN_GITHUB_REPO
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty() && s.contains('/'))
+        .unwrap_or_else(|| DEFAULT_GITHUB_REPO.to_string())
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -68,54 +74,96 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
-pub async fn check_for_updates() -> Result<UpdateInfo, String> {
-    let Some(repo) = get_github_repo() else {
-        return Ok(UpdateInfo {
-            current_version: CURRENT_VERSION.to_string(),
-            latest_version: None,
-            update_available: false,
-            release_notes: None,
-            release_url: None,
-            download_url: None,
-            asset_name: None,
-            repo: None,
-        });
+fn pick_installer_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.to_lowercase().ends_with("-setup.exe"))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_lowercase().ends_with(".exe"))
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_lowercase().ends_with(".msi"))
+        })
+}
+
+fn select_best_release(releases: Vec<GithubRelease>) -> Option<GithubRelease> {
+    let published: Vec<GithubRelease> = releases.into_iter().filter(|r| !r.draft).collect();
+    if published.is_empty() {
+        return None;
+    }
+
+    // Prefer non-prerelease releases if any exist, otherwise consider all published releases
+    let pool: Vec<GithubRelease> = if published.iter().any(|r| !r.prerelease) {
+        published.into_iter().filter(|r| !r.prerelease).collect()
+    } else {
+        published
     };
 
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let client = Client::new();
+    pool.into_iter().max_by(|a, b| {
+        let va = parse_semver(&a.tag_name).unwrap_or((0, 0, 0));
+        let vb = parse_semver(&b.tag_name).unwrap_or((0, 0, 0));
+        va.cmp(&vb).then_with(|| {
+            let a_has = pick_installer_asset(&a.assets).is_some();
+            let b_has = pick_installer_asset(&b.assets).is_some();
+            a_has.cmp(&b_has)
+        })
+    })
+}
+
+pub async fn check_for_updates() -> Result<UpdateInfo, String> {
+    let repo = get_github_repo();
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Could not create HTTP client: {e}"))?;
+
     let resp = client
         .get(&url)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
         .map_err(|e| format!("Could not reach GitHub Releases: {e}"))?;
 
-    if resp.status().as_u16() == 404 {
+    let status = resp.status().as_u16();
+    if status == 404 {
+        return Err(format!(
+            "GitHub returned 404 for {repo}. Make sure the repository is public so Vela can check Releases."
+        ));
+    }
+    if status == 403 {
+        return Err(
+            "GitHub API rate limit reached while checking updates. Please try again in a few minutes."
+                .to_string(),
+        );
+    }
+    if !resp.status().is_success() {
+        return Err(format!("GitHub Releases returned HTTP {status}"));
+    }
+
+    let releases: Vec<GithubRelease> = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid GitHub release payload: {e}"))?;
+
+    let Some(release) = select_best_release(releases) else {
         return Ok(UpdateInfo {
             current_version: CURRENT_VERSION.to_string(),
             latest_version: None,
             update_available: false,
             release_notes: None,
-            release_url: None,
+            release_url: Some(format!("https://github.com/{repo}/releases")),
             download_url: None,
             asset_name: None,
             repo: Some(repo),
         });
-    }
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub Releases returned HTTP {}",
-            resp.status().as_u16()
-        ));
-    }
-
-    let release: GithubRelease = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid GitHub release payload: {e}"))?;
+    };
 
     let latest_clean = release
         .tag_name
@@ -123,18 +171,7 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
         .trim_start_matches(['v', 'V'])
         .to_string();
     let update_available = is_newer_version(CURRENT_VERSION, &latest_clean);
-
-    // Prefer the NSIS setup .exe installer for seamless silent upgrade + relaunch
-    let installer = release
-        .assets
-        .iter()
-        .find(|a| a.name.to_lowercase().ends_with("-setup.exe"))
-        .or_else(|| {
-            release
-                .assets
-                .iter()
-                .find(|a| a.name.to_lowercase().ends_with(".exe"))
-        });
+    let installer = pick_installer_asset(&release.assets);
 
     Ok(UpdateInfo {
         current_version: CURRENT_VERSION.to_string(),
@@ -253,6 +290,7 @@ fn spawn_windows_relauncher(installer_path: &PathBuf) -> Result<(), String> {
         use std::process::Command;
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
         let pid = std::process::id();
         let current_exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
@@ -263,16 +301,30 @@ fn spawn_windows_relauncher(installer_path: &PathBuf) -> Result<(), String> {
 
         let esc = |s: &str| s.replace('\'', "''");
         let installer_str = installer_path.to_string_lossy();
+        let is_msi = installer_str.to_lowercase().ends_with(".msi");
+        let install_cmd = if is_msi {
+            format!(
+                "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '{}', '/qn', '/norestart') -Wait",
+                esc(&installer_str)
+            )
+        } else {
+            format!(
+                "Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
+                esc(&installer_str)
+            )
+        };
+
         let script = format!(
             "$ErrorActionPreference = 'SilentlyContinue'\r\n\
              Wait-Process -Id {pid} -Timeout 20\r\n\
+             Start-Sleep -Milliseconds 500\r\n\
+             {install_cmd}\r\n\
              Start-Sleep -Milliseconds 400\r\n\
-             Start-Process -FilePath '{installer}' -ArgumentList '/S' -Wait\r\n\
              $candidates = @(\r\n\
-               \"{current_exe}\",\r\n\
-               (Join-Path $env:LOCALAPPDATA 'Vela\\vela.exe'),\r\n\
-               (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\vela.exe'),\r\n\
-               (Join-Path $env:ProgramFiles 'Vela\\vela.exe')\r\n\
+               (Join-Path $env:LOCALAPPDATA 'Vela\\Vela.exe'),\r\n\
+               (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\Vela.exe'),\r\n\
+               (Join-Path $env:ProgramFiles 'Vela\\Vela.exe'),\r\n\
+               \"{current_exe}\"\r\n\
              )\r\n\
              foreach ($exe in $candidates) {{\r\n\
                if ($exe -and (Test-Path $exe)) {{\r\n\
@@ -281,7 +333,7 @@ fn spawn_windows_relauncher(installer_path: &PathBuf) -> Result<(), String> {
                }}\r\n\
              }}\r\n",
             pid = pid,
-            installer = esc(&installer_str),
+            install_cmd = install_cmd,
             current_exe = current_exe.replace('"', "`\""),
         );
 
@@ -298,7 +350,7 @@ fn spawn_windows_relauncher(installer_path: &PathBuf) -> Result<(), String> {
                 "-File",
                 &script_path.to_string_lossy(),
             ])
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
             .spawn()
             .map_err(|e| format!("Failed launching updater process: {e}"))?;
 
