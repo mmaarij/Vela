@@ -277,20 +277,152 @@ pub async fn download_and_install_update(
 
     spawn_windows_relauncher(&installer_path)?;
 
-    // Release libmpv-2.dll and exit cleanly so the NSIS installer can overwrite files
+    // Release SMTC and libmpv-2.dll and exit cleanly so the installer can overwrite files
+    crate::smtc::clear(app);
     mpv.shutdown();
     app.exit(0);
     Ok(())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_update_script(
+    pid: u32,
+    installer_path: &str,
+    current_exe: &str,
+    log_path: &str,
+) -> String {
+    let esc = |s: &str| s.replace('\'', "''");
+    let is_msi = installer_path.to_lowercase().ends_with(".msi");
+
+    let silent_install_expr = if is_msi {
+        "Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $installer + '\" /qn /norestart') -Wait -PassThru"
+    } else {
+        "Start-Process -FilePath $installer -ArgumentList '/S /UPDATE' -Wait -PassThru"
+    };
+
+    let interactive_install_expr = if is_msi {
+        "Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $installer + '\"') -Wait -PassThru"
+    } else {
+        "Start-Process -FilePath $installer -ArgumentList '/UPDATE' -Wait -PassThru"
+    };
+
+    format!(
+        "\u{FEFF}$ErrorActionPreference = 'Continue'\r\n\
+         $logPath = '{log_path}'\r\n\
+         function Write-Log([string]$msg) {{\r\n\
+           try {{\r\n\
+             $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')\r\n\
+             Add-Content -LiteralPath $logPath -Value \"[$ts] $msg\" -Encoding UTF8\r\n\
+           }} catch {{}}\r\n\
+         }}\r\n\
+         Set-Content -LiteralPath $logPath -Value \"Starting Vela update (old PID {pid})\" -Encoding UTF8\r\n\
+         try {{\r\n\
+           Wait-Process -Id {pid} -Timeout 25 -ErrorAction SilentlyContinue\r\n\
+         }} catch {{}}\r\n\
+         if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{\r\n\
+           Write-Log 'Old Vela process still running; forcing exit'\r\n\
+           Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue\r\n\
+           Start-Sleep -Milliseconds 500\r\n\
+         }}\r\n\
+         Start-Sleep -Milliseconds 800\r\n\
+         $installer = '{installer}'\r\n\
+         Write-Log \"Running silent installer: $installer\"\r\n\
+         $exitCode = -1\r\n\
+         try {{\r\n\
+           $proc = {silent_install_expr}\r\n\
+           if ($proc) {{ $exitCode = $proc.ExitCode }}\r\n\
+         }} catch {{\r\n\
+           Write-Log \"Silent installer launch error: $_\"\r\n\
+         }}\r\n\
+         Write-Log \"Silent installer exit code: $exitCode\"\r\n\
+         if ($exitCode -ne 0) {{\r\n\
+           Write-Log 'Silent install failed; launching interactive installer'\r\n\
+           try {{\r\n\
+             $fallback = {interactive_install_expr}\r\n\
+             if ($fallback) {{ Write-Log \"Interactive installer exit code: $($fallback.ExitCode)\" }}\r\n\
+           }} catch {{\r\n\
+             Write-Log \"Interactive installer error: $_\"\r\n\
+           }}\r\n\
+         }}\r\n\
+         Start-Sleep -Milliseconds 600\r\n\
+         $alreadyRunning = Get-Process -Name 'vela' -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {pid} }}\r\n\
+         if ($alreadyRunning) {{\r\n\
+           Write-Log 'Vela is already running; skipping manual relaunch'\r\n\
+         }} else {{\r\n\
+           $candidates = @(\r\n\
+             (Join-Path $env:LOCALAPPDATA 'Vela\\vela.exe'),\r\n\
+             (Join-Path $env:LOCALAPPDATA 'Vela\\Vela.exe'),\r\n\
+             (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\vela.exe'),\r\n\
+             (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\Vela.exe'),\r\n\
+             (Join-Path $env:ProgramFiles 'Vela\\vela.exe'),\r\n\
+             (Join-Path $env:ProgramFiles 'Vela\\Vela.exe'),\r\n\
+             '{current_exe}'\r\n\
+           )\r\n\
+           foreach ($exe in $candidates) {{\r\n\
+             if ($exe -and (Test-Path -LiteralPath $exe)) {{\r\n\
+               Write-Log \"Relaunching $exe\"\r\n\
+               Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe -Parent)\r\n\
+               break\r\n\
+             }}\r\n\
+           }}\r\n\
+         }}\r\n",
+        pid = pid,
+        installer = esc(installer_path),
+        current_exe = esc(current_exe),
+        log_path = esc(log_path),
+        silent_install_expr = silent_install_expr,
+        interactive_install_expr = interactive_install_expr,
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn windows_powershell_path() -> PathBuf {
+    if let Ok(sys_root) = std::env::var("SystemRoot") {
+        let candidate = PathBuf::from(sys_root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.exists() {
+            return candidate;
+        }
+    }
+    PathBuf::from("powershell.exe")
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_hidden_powershell_script(script_path: &std::path::Path) -> Result<std::process::Child, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    // Note: Do NOT combine CREATE_NO_WINDOW with DETACHED_PROCESS. On Windows
+    // those two flags conflict and cause powershell.exe to exit immediately
+    // with code 0 without executing the script.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    Command::new(windows_powershell_path())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script_path.to_string_lossy(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .map_err(|e| format!("Failed launching updater process: {e}"))
+}
+
 fn spawn_windows_relauncher(installer_path: &PathBuf) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
         let pid = std::process::id();
         let current_exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
@@ -298,62 +430,19 @@ fn spawn_windows_relauncher(installer_path: &PathBuf) -> Result<(), String> {
 
         let update_dir = std::env::temp_dir().join("VelaUpdate");
         let script_path = update_dir.join("apply-update.ps1");
+        let log_path = update_dir.join("update.log");
 
-        let esc = |s: &str| s.replace('\'', "''");
-        let installer_str = installer_path.to_string_lossy();
-        let is_msi = installer_str.to_lowercase().ends_with(".msi");
-        let install_cmd = if is_msi {
-            format!(
-                "Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', '{}', '/qn', '/norestart') -Wait",
-                esc(&installer_str)
-            )
-        } else {
-            format!(
-                "Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
-                esc(&installer_str)
-            )
-        };
-
-        let script = format!(
-            "$ErrorActionPreference = 'SilentlyContinue'\r\n\
-             Wait-Process -Id {pid} -Timeout 20\r\n\
-             Start-Sleep -Milliseconds 500\r\n\
-             {install_cmd}\r\n\
-             Start-Sleep -Milliseconds 400\r\n\
-             $candidates = @(\r\n\
-               (Join-Path $env:LOCALAPPDATA 'Vela\\Vela.exe'),\r\n\
-               (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\Vela.exe'),\r\n\
-               (Join-Path $env:ProgramFiles 'Vela\\Vela.exe'),\r\n\
-               \"{current_exe}\"\r\n\
-             )\r\n\
-             foreach ($exe in $candidates) {{\r\n\
-               if ($exe -and (Test-Path $exe)) {{\r\n\
-                 Start-Process -FilePath $exe\r\n\
-                 break\r\n\
-               }}\r\n\
-             }}\r\n",
-            pid = pid,
-            install_cmd = install_cmd,
-            current_exe = current_exe.replace('"', "`\""),
+        let script = build_windows_update_script(
+            pid,
+            &installer_path.to_string_lossy(),
+            &current_exe,
+            &log_path.to_string_lossy(),
         );
 
         std::fs::write(&script_path, script)
             .map_err(|e| format!("Failed writing updater script: {e}"))?;
 
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-WindowStyle",
-                "Hidden",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                &script_path.to_string_lossy(),
-            ])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .spawn()
-            .map_err(|e| format!("Failed launching updater process: {e}"))?;
-
+        let _child = spawn_hidden_powershell_script(&script_path)?;
         Ok(())
     }
 
@@ -375,5 +464,55 @@ mod tests {
         assert!(is_newer_version("1.0.12", "1.1.0"));
         assert!(!is_newer_version("1.0.2", "v1.0.2"));
         assert!(!is_newer_version("1.0.5", "v1.0.4"));
+    }
+
+    #[test]
+    fn builds_nsis_and_msi_update_scripts_with_escaped_paths() {
+        let nsis = build_windows_update_script(
+            4242,
+            "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\VelaUpdate\\Vela_1.0.5_x64-setup.exe",
+            "C:\\Users\\O'Neil\\AppData\\Local\\Vela\\vela.exe",
+            "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\VelaUpdate\\update.log",
+        );
+        assert!(nsis.starts_with('\u{FEFF}'));
+        assert!(nsis.contains("O''Neil"));
+        assert!(nsis.contains("'/S /UPDATE'"));
+        assert!(nsis.contains("Wait-Process -Id 4242"));
+
+        let msi = build_windows_update_script(
+            4242,
+            "C:\\Temp\\Vela 1.0.5.msi",
+            "C:\\Program Files\\Vela\\vela.exe",
+            "C:\\Temp\\update.log",
+        );
+        assert!(msi.contains("msiexec.exe"));
+        assert!(msi.contains("/qn /norestart"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn hidden_powershell_launcher_executes_script() {
+        let dir = std::env::temp_dir().join(format!("vela-ps-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("test.ps1");
+        let marker_path = dir.join("ran.txt");
+        let esc_marker = marker_path.to_string_lossy().replace('\'', "''");
+        std::fs::write(
+            &script_path,
+            format!("\u{FEFF}Set-Content -LiteralPath '{esc_marker}' -Value 'ok' -Encoding UTF8\r\n"),
+        )
+        .unwrap();
+
+        let mut child = spawn_hidden_powershell_script(&script_path).expect("spawn powershell");
+        let status = child.wait().expect("wait powershell");
+        assert!(status.success());
+        assert_eq!(
+            std::fs::read_to_string(&marker_path)
+                .expect("marker written")
+                .trim_start_matches('\u{FEFF}')
+                .trim(),
+            "ok"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
