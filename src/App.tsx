@@ -101,11 +101,13 @@ function getOrderedSeasonsForShow(
     }));
 }
 
-function findNextEpisode(
+function findAdjacentEpisodes(
   library: LibraryPayload,
   current: MediaItem
-): MediaItem | null {
-  if (current.media_type !== "tv") return null;
+): { previous: MediaItem | null; next: MediaItem | null } {
+  if (current.media_type !== "tv") {
+    return { previous: null, next: null };
+  }
 
   const orderedSeasons = getOrderedSeasonsForShow(
     library,
@@ -120,8 +122,11 @@ function findNextEpisode(
   const idx = flatEpisodes.findIndex(
     (ep) => ep.id === current.id || ep.file_path === current.file_path
   );
-  if (idx === -1 || idx + 1 >= flatEpisodes.length) return null;
-  return flatEpisodes[idx + 1];
+  if (idx === -1) return { previous: null, next: null };
+  return {
+    previous: idx > 0 ? flatEpisodes[idx - 1] : null,
+    next: idx + 1 < flatEpisodes.length ? flatEpisodes[idx + 1] : null,
+  };
 }
 
 export const App: React.FC = () => {
@@ -262,6 +267,12 @@ export const App: React.FC = () => {
           ? item.position_secs
           : undefined;
       const isTv = item.media_type === "tv";
+      const adjacent = isTv
+        ? findAdjacentEpisodes(library, item)
+        : { previous: null, next: null };
+      const artworkUrl = isTv
+        ? item.still_url || item.poster_url || item.backdrop_url
+        : item.poster_url || item.backdrop_url;
       setActivePlayback({
         mediaId: item.id,
         tmdbId: item.tmdb_id,
@@ -280,9 +291,11 @@ export const App: React.FC = () => {
             : item.year
             ? String(item.year)
             : item.file_name,
+        artworkUrl,
         badges: itemBadges(item),
         resumePosition: resume,
-        nextEpisode: isTv ? findNextEpisode(library, item) : null,
+        previousEpisode: adjacent.previous,
+        nextEpisode: adjacent.next,
       });
     },
     [library]

@@ -150,6 +150,10 @@ export async function getLibrary(): Promise<LibraryPayload> {
   return invoke<LibraryPayload>("get_library");
 }
 
+export async function wipeLocalDatabase(): Promise<void> {
+  return invoke<void>("wipe_local_database");
+}
+
 export async function savePlaybackProgress(
   filePath: string,
   positionSecs: number,

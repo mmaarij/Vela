@@ -12,11 +12,13 @@ import {
   ChevronDown,
   ChevronRight,
   Wrench,
+  Trash2,
 } from "lucide-react";
 import {
   saveOpenSubtitlesConfig,
   saveTmdbApiKey,
   syncMetadata,
+  wipeLocalDatabase,
 } from "../lib/api";
 import type {
   OpenSubtitlesStatus,
@@ -85,6 +87,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   });
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [wipingDb, setWipingDb] = useState(false);
+  const [wipeError, setWipeError] = useState<string | null>(null);
 
   const toggleAutoplayNext = () => {
     const next = !autoplayNext;
@@ -103,6 +108,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       window.localStorage.setItem("vela:skip-intro", String(next));
     } catch {
       // ignore
+    }
+  };
+
+  const handleWipeDatabase = async () => {
+    setWipingDb(true);
+    setWipeError(null);
+    try {
+      await wipeLocalDatabase();
+      await onStatusChanged();
+      setConfirmWipe(false);
+      onNotify("Local database wiped.");
+    } catch (err) {
+      setWipeError(String(err));
+    } finally {
+      setWipingDb(false);
     }
   };
 
@@ -646,6 +666,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                   )}
                   <span>{osFeedback.text}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Wipe Local Database Card */}
+            <div className="rounded-xl bg-vela-bg/60 border border-red-500/20 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-red-500/10 text-red-400 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-[13px] font-semibold text-white">
+                      Wipe Local Database
+                    </h3>
+                    <p className="text-[12px] text-zinc-500 mt-0.5">
+                      Deletes all indexed movies, TV shows, watch history,
+                      saved sources, and cached subtitles. Your actual media
+                      files are never touched.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {!confirmWipe ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWipeError(null);
+                      setConfirmWipe(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-red-500/12 hover:bg-red-500/20 border border-red-500/25 text-red-300 text-[12px] font-medium transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Wipe Local Database
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={wipingDb}
+                      onClick={handleWipeDatabase}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-red-500 hover:bg-red-600 disabled:opacity-40 text-white text-[12px] font-semibold transition-colors"
+                    >
+                      {wipingDb ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      {wipingDb ? "Wiping..." : "Confirm Wipe"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={wipingDb}
+                      onClick={() => setConfirmWipe(false)}
+                      className="px-3.5 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 text-[12px] font-medium transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {wipeError && (
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-red-500/10 border border-red-500/25 text-[12px] text-red-200">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{wipeError}</span>
                 </div>
               )}
             </div>

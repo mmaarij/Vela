@@ -5,6 +5,7 @@ mod parser;
 mod proxy;
 mod scanner;
 mod secrets;
+mod smtc;
 mod subtitles;
 mod tmdb;
 mod updater;
@@ -36,6 +37,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } = event {
+                smtc::shutdown_on_main_thread();
                 let mpv = window.state::<MpvState>();
                 mpv.shutdown();
             }
@@ -51,6 +53,7 @@ pub fn run() {
             commands::scan_source,
             commands::scan_all_sources,
             commands::get_library,
+            commands::wipe_local_database,
             commands::save_playback_progress,
             commands::get_playback_progress,
             commands::get_tmdb_status,
@@ -66,6 +69,9 @@ pub fn run() {
             commands::list_local_sidecar_subtitles,
             commands::check_for_updates,
             commands::install_update_and_relaunch,
+            commands::smtc_update_metadata,
+            commands::smtc_update_playback,
+            commands::smtc_clear,
             mpv::mpv_init,
             mpv::mpv_load_file,
             mpv::mpv_command,

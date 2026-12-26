@@ -147,3 +147,64 @@ export async function onMpvFileLoaded(
 ): Promise<UnlistenFn> {
   return listen("vela://mpv-file-loaded", () => handler());
 }
+
+export interface MediaControlEventPayload {
+  action: "next" | "previous" | "stop" | string;
+  value?: number | null;
+}
+
+export async function updateSmtcMetadata(params: {
+  title: string;
+  artist?: string | null;
+  album?: string | null;
+  coverUrl?: string | null;
+  durationSecs?: number | null;
+}): Promise<void> {
+  try {
+    await invoke<void>("smtc_update_metadata", {
+      title: params.title,
+      artist: params.artist ?? null,
+      album: params.album ?? null,
+      coverUrl: params.coverUrl ?? null,
+      durationSecs:
+        params.durationSecs && Number.isFinite(params.durationSecs) && params.durationSecs > 0
+          ? params.durationSecs
+          : null,
+    });
+  } catch {
+    // ignore SMTC errors on unsupported environments
+  }
+}
+
+export async function updateSmtcPlayback(
+  paused: boolean,
+  positionSecs?: number | null
+): Promise<void> {
+  try {
+    await invoke<void>("smtc_update_playback", {
+      paused,
+      positionSecs:
+        positionSecs != null && Number.isFinite(positionSecs) && positionSecs >= 0
+          ? positionSecs
+          : null,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearSmtc(): Promise<void> {
+  try {
+    await invoke<void>("smtc_clear");
+  } catch {
+    // ignore
+  }
+}
+
+export async function onMediaControlEvent(
+  handler: (event: MediaControlEventPayload) => void
+): Promise<UnlistenFn> {
+  return listen<MediaControlEventPayload>("vela://media-control", (e) =>
+    handler(e.payload)
+  );
+}

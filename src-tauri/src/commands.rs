@@ -2,6 +2,7 @@ use crate::db::{Database, LibraryPayload, PlaybackProgress, SourceRecord};
 use crate::mpv::MpvState;
 use crate::scanner::{scan_local_source, ScanResult};
 use crate::secrets;
+use crate::smtc;
 use crate::subtitles::{
     self, DownloadedSubtitle, LocalSubtitleFile, OpenSubtitlesStatus, SubtitleSearchResult,
 };
@@ -216,6 +217,23 @@ pub fn get_library(db: State<'_, Arc<Database>>) -> Result<LibraryPayload, Strin
 }
 
 #[tauri::command]
+pub fn wipe_local_database(
+    app: AppHandle,
+    db: State<'_, Arc<Database>>,
+) -> Result<(), String> {
+    if let Ok(sources) = db.list_sources() {
+        for src in sources {
+            secrets::delete_secret(&secrets::source_password_key(src.id));
+        }
+    }
+    db.wipe_all_data()?;
+    if let Ok(data_dir) = app.path().app_data_dir() {
+        let _ = std::fs::remove_dir_all(data_dir.join("subtitles"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn save_playback_progress(
     db: State<'_, Arc<Database>>,
     file_path: String,
@@ -393,4 +411,44 @@ pub async fn install_update_and_relaunch(
     asset_name: String,
 ) -> Result<(), String> {
     updater::download_and_install_update(&app, &mpv, &download_url, &asset_name).await
+}
+
+// ---------------------------------------------------------------------------
+// OS System Media Transport Controls (Windows SMTC)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn smtc_update_metadata(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+    cover_url: Option<String>,
+    duration_secs: Option<f64>,
+) -> Result<(), String> {
+    smtc::update_metadata(
+        window,
+        app,
+        title,
+        artist,
+        album,
+        cover_url,
+        duration_secs,
+    )
+}
+
+#[tauri::command]
+pub fn smtc_update_playback(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    paused: bool,
+    position_secs: Option<f64>,
+) -> Result<(), String> {
+    smtc::update_playback(window, app, paused, position_secs)
+}
+
+#[tauri::command]
+pub fn smtc_clear(app: AppHandle) {
+    smtc::clear(&app);
 }

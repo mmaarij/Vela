@@ -27,10 +27,12 @@ import {
 import type { ActivePlayback, MediaItem, MpvChapter, MpvTrack } from "../types";
 import {
   addExternalSubtitle,
+  clearSmtc,
   fetchChapterList,
   fetchTrackList,
   getMpvProperty,
   loadVideoFile,
+  onMediaControlEvent,
   onMpvFileLoaded,
   onMpvProperty,
   seekAbsolute,
@@ -45,6 +47,8 @@ import {
   setVolume,
   stopVideo,
   togglePause,
+  updateSmtcMetadata,
+  updateSmtcPlayback,
 } from "../lib/mpv";
 import { pickSubtitleFile, savePlaybackProgress } from "../lib/api";
 import { SubtitleSearchModal } from "./SubtitleSearchModal";
@@ -178,6 +182,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const durationRef = useRef(0);
   const playingNextRef = useRef(false);
   const activeEpisodeRowRef = useRef<HTMLButtonElement | null>(null);
+  const lastSmtcSyncRef = useRef<{ ts: number; pos: number; paused: boolean }>({
+    ts: 0,
+    pos: -1,
+    paused: false,
+  });
 
   useEffect(() => {
     if (playback.season != null) {
@@ -254,6 +263,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       if (await win.isFullscreen()) {
         await win.setFullscreen(false);
       }
+      await clearSmtc();
       await stopVideo();
     } catch {
       // ignore teardown errors
@@ -365,6 +375,99 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     flashBanner("Subtitle appearance reset");
   };
 
+  // Clear Windows SMTC cleanly whenever PlayerOverlay unmounts
+  useEffect(() => {
+    return () => {
+      clearSmtc().catch(() => {});
+    };
+  }, []);
+
+  // Publish Now Playing metadata (title, show/season, TMDB artwork, duration) to Windows SMTC
+  useEffect(() => {
+    const isTv = Boolean(playback.isTvEpisode);
+    const smtcTitle = isTv
+      ? playback.subtitle || playback.title
+      : playback.title;
+    const smtcArtist = isTv
+      ? playback.title
+      : playback.subtitle &&
+        !playback.subtitle.includes("\\") &&
+        !playback.subtitle.includes("/")
+      ? playback.subtitle
+      : "Vela";
+    const smtcAlbum =
+      isTv && playback.season != null ? `Season ${playback.season}` : "Vela";
+
+    updateSmtcMetadata({
+      title: smtcTitle,
+      artist: smtcArtist,
+      album: smtcAlbum,
+      coverUrl: playback.artworkUrl ?? null,
+      durationSecs: duration > 0 ? duration : null,
+    });
+  }, [
+    playback.artworkUrl,
+    playback.filePath,
+    playback.isTvEpisode,
+    playback.season,
+    playback.subtitle,
+    playback.title,
+    duration,
+  ]);
+
+  // Publish live play/pause & timeline progress to Windows SMTC (immediate on state change/seek, throttled every 5s)
+  useEffect(() => {
+    if (errorMsg) return;
+    const now = Date.now();
+    const prev = lastSmtcSyncRef.current;
+    const stateChanged = prev.paused !== paused;
+    const jumped = prev.pos >= 0 && Math.abs(timePos - prev.pos) > 2.5;
+    const stale = now - prev.ts >= 5000;
+
+    if (stateChanged || jumped || stale) {
+      lastSmtcSyncRef.current = { ts: now, pos: timePos, paused };
+      updateSmtcPlayback(paused, timePos);
+    }
+  }, [paused, timePos, errorMsg]);
+
+  // Handle Next / Previous / Stop actions from Windows SMTC / hardware media keys
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    onMediaControlEvent(({ action }) => {
+      if (action === "next") {
+        if (playback.nextEpisode && onPlayNext) {
+          handlePlayNext();
+        } else {
+          seekRelative(10).catch(() => {});
+        }
+      } else if (action === "previous") {
+        if (timeRef.current > 8 || !playback.previousEpisode) {
+          setTimePos(0);
+          seekAbsolute(0).catch(() => {});
+        } else {
+          handleSelectEpisode(playback.previousEpisode);
+        }
+      } else if (action === "stop") {
+        handleClose();
+      }
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [
+    handleClose,
+    handlePlayNext,
+    handleSelectEpisode,
+    onPlayNext,
+    playback.nextEpisode,
+    playback.previousEpisode,
+  ]);
+
   useEffect(() => {
     if (videoReady && !errorMsg) {
       document.documentElement.classList.add("vela-playing");
@@ -437,6 +540,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
     async function boot() {
       playingNextRef.current = false;
+      lastSmtcSyncRef.current = { ts: 0, pos: -1, paused: false };
       setErrorMsg(null);
       setBuffering(true);
       setVideoReady(false);

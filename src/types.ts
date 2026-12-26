@@ -107,8 +107,10 @@ export interface ActivePlayback {
   filePath: string;
   title: string;
   subtitle?: string;
+  artworkUrl?: string | null;
   badges?: string[];
   resumePosition?: number;
+  previousEpisode?: MediaItem | null;
   nextEpisode?: MediaItem | null;
   seasons?: TvSeasonGroup[];
 }

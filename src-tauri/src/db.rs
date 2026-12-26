@@ -711,6 +711,24 @@ impl Database {
             total_items,
         })
     }
+
+    pub fn wipe_all_data(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+            DELETE FROM media_items;
+            DELETE FROM sources;
+            DELETE FROM standalone_progress;
+            DELETE FROM settings;
+            DELETE FROM sqlite_sequence WHERE name IN ('media_items', 'sources');
+            COMMIT;
+            VACUUM;
+            ",
+        )
+        .map_err(|e| format!("Failed wiping local database: {e}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -781,5 +799,41 @@ mod tests {
         assert_eq!(eps.iter().find(|e| e.episode == Some(8)).unwrap().position_secs, 300.0);
         assert_eq!(eps.iter().find(|e| e.episode == Some(9)).unwrap().position_secs, 600.0);
         assert_eq!(eps.iter().find(|e| e.episode == Some(3)).unwrap().position_secs, 450.0);
+    }
+
+    #[test]
+    fn wipe_all_data_clears_sources_media_and_progress() {
+        let db = test_db();
+        let src = db.add_source("Local", "local", "C:\\Movies", "{}").unwrap();
+        db.upsert_media_item(&UpsertMediaInput {
+            source_id: src.id,
+            file_path: "C:\\Movies\\Dune.2021.mkv",
+            file_name: "Dune.2021.mkv",
+            file_size: 1000,
+            modified_at: 0,
+            media_type: "movie",
+            title: "Dune",
+            year: Some(2021),
+            season: None,
+            episode: None,
+            resolution: None,
+            codec: None,
+            hdr: None,
+            audio: None,
+        })
+        .unwrap();
+        db.save_playback_progress("C:\\Movies\\Dune.2021.mkv", 120.0, 9000.0)
+            .unwrap();
+
+        db.wipe_all_data().unwrap();
+
+        let lib = db.get_library().unwrap();
+        assert_eq!(lib.total_items, 0);
+        assert!(lib.continue_watching.is_empty());
+        assert!(db.list_sources().unwrap().is_empty());
+        assert!(db
+            .get_playback_progress("C:\\Movies\\Dune.2021.mkv")
+            .unwrap()
+            .is_none());
     }
 }
