@@ -7,9 +7,6 @@ use std::path::{Path, PathBuf};
 const OS_API_BASE: &str = "https://api.opensubtitles.com/api/v1";
 const OS_USER_AGENT: &str = "Vela v1.0.0";
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
-const BUILTIN_OPENSUBTITLES_KEY: Option<&str> = option_env!("VELA_OPENSUBTITLES_API_KEY");
-const BUILTIN_OPENSUBTITLES_USER: Option<&str> = option_env!("VELA_OPENSUBTITLES_USERNAME");
-const BUILTIN_OPENSUBTITLES_PASS: Option<&str> = option_env!("VELA_OPENSUBTITLES_PASSWORD");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenSubtitlesStatus {
@@ -92,21 +89,11 @@ struct OsDownloadResponse {
     message: Option<String>,
 }
 
-pub fn get_custom_api_key(db: &Database) -> Option<String> {
+pub fn get_api_key(db: &Database) -> Option<String> {
     secrets::get_secret(secrets::OPENSUBTITLES_KEY_SECRET)
         .or_else(|| db.get_setting("opensubtitles_api_key").ok().flatten())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-}
-
-pub fn get_builtin_api_key() -> Option<String> {
-    BUILTIN_OPENSUBTITLES_KEY
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
-pub fn get_api_key(db: &Database) -> Option<String> {
-    get_custom_api_key(db).or_else(get_builtin_api_key)
 }
 
 fn get_account_credentials(db: &Database) -> Option<(String, String)> {
@@ -118,31 +105,18 @@ fn get_account_credentials(db: &Database) -> Option<(String, String)> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    if let (Some(u), Some(p)) = (custom_user, custom_pass) {
-        return Some((u, p));
-    }
-
-    let builtin_user = BUILTIN_OPENSUBTITLES_USER
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let builtin_pass = BUILTIN_OPENSUBTITLES_PASS
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    match (builtin_user, builtin_pass) {
+    match (custom_user, custom_pass) {
         (Some(u), Some(p)) => Some((u, p)),
         _ => None,
     }
 }
 
 pub fn get_status(db: &Database) -> OpenSubtitlesStatus {
-    let custom = get_custom_api_key(db).is_some();
-    let builtin = !custom && get_builtin_api_key().is_some();
-    let configured = custom || builtin;
+    let configured = get_api_key(db).is_some();
     let creds = get_account_credentials(db);
     OpenSubtitlesStatus {
         configured,
-        using_builtin: builtin,
+        using_builtin: false,
         has_account: creds.is_some(),
         username: creds.map(|(u, _)| u),
     }

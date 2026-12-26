@@ -348,7 +348,7 @@ pub async fn search_opensubtitles(
     episode: Option<i32>,
 ) -> Result<Vec<SubtitleSearchResult>, String> {
     let key = subtitles::get_api_key(&db).ok_or_else(|| {
-        "No OpenSubtitles API key configured yet. Add one in Settings.".to_string()
+        "No OpenSubtitles API key configured yet. Add your free key in Settings -> Advanced Settings.".to_string()
     })?;
     subtitles::search_subtitles(&key, &query, language.as_deref(), tmdb_id, season, episode).await
 }
@@ -361,7 +361,7 @@ pub async fn download_opensubtitle(
     video_path: Option<String>,
 ) -> Result<DownloadedSubtitle, String> {
     let key = subtitles::get_api_key(&db).ok_or_else(|| {
-        "No OpenSubtitles API key configured yet. Add one in Settings.".to_string()
+        "No OpenSubtitles API key configured yet. Add your free key in Settings -> Advanced Settings.".to_string()
     })?;
     let cache_dir = app
         .path()

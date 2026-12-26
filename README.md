@@ -56,7 +56,7 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 ### Subtitles
 - Automatic loading of sidecar `.srt`, `.ass`, `.ssa`, `.vtt`, and `.sub` files (including `Subs/` and `Subtitles/` subfolders).
 - Load any local subtitle file live during playback.
-- Built-in **OpenSubtitles.com** search and one-click download/apply directly inside the player HUD, plus live **Subtitle Timing Offset** (`±0.5s`), **Font Size** (`50%` to `200%`), and **Vertical Position** sliders.
+- Built-in **OpenSubtitles.com** search and one-click download/apply inside the player HUD (bring your own free OpenSubtitles API key in **Settings -> Advanced Settings**), plus live **Subtitle Timing Offset** (`±0.5s`), **Font Size** (`50%` to `200%`), and **Vertical Position** sliders.
 
 ### In-App Auto-Updater
 - Automatically checks GitHub Releases on launch and lets you download, silently install, and relaunch into the latest `1.0.x` release directly inside Vela.
@@ -152,12 +152,13 @@ On every code commit, the workflow:
 2. Downloads the latest standard `x86_64` LGPL `libmpv-2.dll` and runs `cargo test`.
 3. Builds and publishes the `.exe` NSIS installer, `.msi` installer, and standalone portable `.zip` directly to GitHub Releases so installed copies of Vela pick up the update automatically.
 
-To ship builds with **out-of-the-box TMDB metadata and OpenSubtitles** (no user API key setup required):
+To ship builds with **out-of-the-box TMDB metadata** (no user API key setup required):
 1. Open your GitHub repository and go to **Settings -> Secrets and variables -> Actions**.
-2. Add these repository secrets:
+2. Add this repository secret:
    - `VELA_TMDB_API_KEY`: Free v3 API key or v4 Read Access Token from [TMDB](https://www.themoviedb.org/settings/api).
-   - `VELA_OPENSUBTITLES_API_KEY` *(optional)*: Free consumer key from [OpenSubtitles.com](https://www.opensubtitles.com/consumers).
 3. Push your code to `main` (or trigger a build manually anytime from **Actions -> Release Windows Build -> Run workflow**).
+
+*(OpenSubtitles search uses each user's own free API key, configurable under **Settings -> Advanced Settings**.)*
 
 ---
 
