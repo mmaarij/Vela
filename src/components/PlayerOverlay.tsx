@@ -7,6 +7,8 @@ import {
   RotateCcw,
   RotateCw,
   SkipForward,
+  ListVideo,
+  Check,
   Volume2,
   VolumeX,
   Maximize,
@@ -50,6 +52,7 @@ import { SubtitleSearchModal } from "./SubtitleSearchModal";
 interface PlayerOverlayProps {
   playback: ActivePlayback;
   onPlayNext?: (nextItem: MediaItem) => void;
+  onSelectEpisode?: (episode: MediaItem) => void;
   onClose: () => void;
 }
 
@@ -120,6 +123,7 @@ function formatEpisodeCode(item: MediaItem): string | null {
 export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   playback,
   onPlayNext,
+  onSelectEpisode,
   onClose,
 }) => {
   const [paused, setPaused] = useState(false);
@@ -151,8 +155,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [chapters, setChapters] = useState<MpvChapter[]>([]);
   const [activeAudioId, setActiveAudioId] = useState<string>("1");
   const [activeSubId, setActiveSubId] = useState<string>("no");
-  const [openMenu, setOpenMenu] = useState<"audio" | "sub" | "speed" | null>(
-    null
+  const [openMenu, setOpenMenu] = useState<
+    "audio" | "sub" | "speed" | "episodes" | null
+  >(null);
+  const [selectedSeasonNum, setSelectedSeasonNum] = useState<number>(
+    playback.season ?? playback.seasons?.[0]?.season_number ?? 1
   );
   const [showSubSearch, setShowSubSearch] = useState(false);
   const [isSeeking, setIsSeeking] = useState(false);
@@ -170,6 +177,28 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const timeRef = useRef(0);
   const durationRef = useRef(0);
   const playingNextRef = useRef(false);
+  const activeEpisodeRowRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (playback.season != null) {
+      setSelectedSeasonNum(playback.season);
+    } else if (playback.seasons && playback.seasons.length > 0) {
+      setSelectedSeasonNum(playback.seasons[0].season_number);
+    }
+    // Only reset the selected season tab when switching to a different episode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playback.filePath, playback.season]);
+
+  useEffect(() => {
+    if (openMenu === "episodes") {
+      requestAnimationFrame(() => {
+        activeEpisodeRowRef.current?.scrollIntoView({
+          block: "nearest",
+          behavior: "smooth",
+        });
+      });
+    }
+  }, [openMenu, selectedSeasonNum]);
 
   useEffect(() => {
     timeRef.current = timePos;
@@ -244,6 +273,27 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
     onPlayNext(playback.nextEpisode);
   }, [onPlayNext, playback.filePath, playback.nextEpisode]);
+
+  const handleSelectEpisode = useCallback(
+    async (episode: MediaItem) => {
+      const switchFn = onSelectEpisode ?? onPlayNext;
+      if (!switchFn) return;
+      if (episode.file_path === playback.filePath) {
+        setOpenMenu(null);
+        return;
+      }
+      setOpenMenu(null);
+      if (durationRef.current > 0 && timeRef.current > 2) {
+        await savePlaybackProgress(
+          playback.filePath,
+          timeRef.current,
+          durationRef.current
+        ).catch(() => {});
+      }
+      switchFn(episode);
+    },
+    [onPlayNext, onSelectEpisode, playback.filePath]
+  );
 
   const handleToggleFullscreen = useCallback(async () => {
     try {
@@ -583,6 +633,13 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         handleToggleFullscreen();
+      } else if (
+        (e.key === "e" || e.key === "E") &&
+        playback.seasons &&
+        playback.seasons.length > 0
+      ) {
+        e.preventDefault();
+        setOpenMenu((prev) => (prev === "episodes" ? null : "episodes"));
       } else if (e.shiftKey && (e.key === "N" || e.key === "n")) {
         if (playback.nextEpisode && onPlayNext) {
           e.preventDefault();
@@ -614,6 +671,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     handleToggleFullscreen,
     onPlayNext,
     playback.nextEpisode,
+    playback.seasons,
     scheduleHideControls,
   ]);
 
@@ -1083,6 +1141,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       {/* Bottom sleek pill HUD */}
       <div
         onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
         className={`px-6 pb-6 pt-4 transition-opacity duration-300 ${
           controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
         }`}
@@ -1125,7 +1184,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           {/* Control buttons */}
           <div className="flex items-center justify-between gap-4">
             {/* Left: Volume */}
-            <div className="flex items-center gap-2 w-40">
+            <div className="flex items-center gap-2 w-48">
               <button
                 onClick={() => setMute(!muted).catch(() => {})}
                 className="p-1.5 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors"
@@ -1197,8 +1256,24 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               )}
             </div>
 
-            {/* Right: Audio, Subtitles, Speed, Fullscreen */}
-            <div className="relative flex items-center justify-end gap-1 w-40">
+            {/* Right: Episodes, Audio, Subtitles, Speed, Fullscreen */}
+            <div className="relative flex items-center justify-end gap-1 w-48">
+              {playback.seasons && playback.seasons.length > 0 && (
+                <button
+                  onClick={() =>
+                    setOpenMenu(openMenu === "episodes" ? null : "episodes")
+                  }
+                  className={`p-2 rounded-lg transition-colors ${
+                    openMenu === "episodes"
+                      ? "bg-white/[0.14] text-white"
+                      : "text-zinc-400 hover:text-white hover:bg-white/[0.08]"
+                  }`}
+                  title="Episodes (E)"
+                >
+                  <ListVideo className="w-4 h-4" />
+                </button>
+              )}
+
               <button
                 onClick={async () => {
                   if (openMenu !== "audio") await refreshTracks();
@@ -1255,6 +1330,183 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
                   <Maximize className="w-4 h-4" />
                 )}
               </button>
+
+              {/* Episodes Popover */}
+              {openMenu === "episodes" &&
+                playback.seasons &&
+                playback.seasons.length > 0 && (() => {
+                  const activeSeason =
+                    playback.seasons.find(
+                      (s) => s.season_number === selectedSeasonNum
+                    ) ?? playback.seasons[0];
+                  const totalEpisodes = playback.seasons.reduce(
+                    (acc, s) => acc + s.episodes.length,
+                    0
+                  );
+                  return (
+                    <div className="absolute bottom-14 right-0 w-[390px] max-w-[calc(100vw-3rem)] max-h-[60vh] rounded-2xl bg-vela-surface/98 backdrop-blur-2xl border border-white/[0.12] shadow-2xl flex flex-col overflow-hidden">
+                      {/* Header */}
+                      <div className="px-4 pt-3.5 pb-2.5 border-b border-white/[0.07] shrink-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-medium uppercase tracking-widest text-zinc-500">
+                              Episodes · {totalEpisodes}
+                            </div>
+                            <div className="text-[13px] font-semibold text-white truncate mt-0.5">
+                              {playback.title}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setOpenMenu(null)}
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors shrink-0"
+                            title="Close"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {playback.seasons.length > 1 && (
+                          <div className="flex items-center gap-1.5 mt-2.5 overflow-x-auto pb-0.5">
+                            {playback.seasons.map((s) => {
+                              const active =
+                                s.season_number === activeSeason.season_number;
+                              return (
+                                <button
+                                  key={s.season_number}
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedSeasonNum(s.season_number)
+                                  }
+                                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                                    active
+                                      ? "bg-white text-zinc-950"
+                                      : "bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12] hover:text-white"
+                                  }`}
+                                >
+                                  Season {s.season_number}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Episode Rows */}
+                      <div className="overflow-y-auto p-2 space-y-1">
+                        {activeSeason.episodes.map((ep) => {
+                          const isCurrent =
+                            ep.file_path === playback.filePath ||
+                            (playback.mediaId != null &&
+                              ep.id === playback.mediaId);
+                          const pct =
+                            ep.duration_secs > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(
+                                    (ep.position_secs / ep.duration_secs) * 100
+                                  )
+                                )
+                              : 0;
+                          const epLabel =
+                            ep.episode != null
+                              ? `E${String(ep.episode).padStart(2, "0")}`
+                              : "EP";
+
+                          return (
+                            <button
+                              key={ep.id}
+                              ref={isCurrent ? activeEpisodeRowRef : undefined}
+                              type="button"
+                              onClick={() => handleSelectEpisode(ep)}
+                              className={`w-full text-left flex items-center gap-3 p-2 rounded-xl transition-colors ${
+                                isCurrent
+                                  ? "bg-white/[0.12] border border-white/[0.14]"
+                                  : "border border-transparent hover:bg-white/[0.06]"
+                              }`}
+                            >
+                              {/* Thumbnail */}
+                              <div className="relative w-24 aspect-video rounded-lg overflow-hidden bg-vela-elevated border border-white/[0.08] shrink-0 flex items-center justify-center">
+                                {ep.still_url || ep.backdrop_url ? (
+                                  <img
+                                    src={ep.still_url || ep.backdrop_url || ""}
+                                    alt=""
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <span className="text-[11px] font-mono text-zinc-400">
+                                    {epLabel}
+                                  </span>
+                                )}
+
+                                {isCurrent && (
+                                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                                    <Play className="w-4 h-4 text-white fill-current" />
+                                  </div>
+                                )}
+
+                                {!isCurrent && ep.watched && (
+                                  <div className="absolute top-1 right-1 w-4 h-4 rounded-full bg-zinc-950/85 border border-white/20 flex items-center justify-center">
+                                    <Check className="w-2.5 h-2.5 text-white" />
+                                  </div>
+                                )}
+
+                                {!ep.watched && pct > 0 && (
+                                  <div className="absolute bottom-0 inset-x-0 h-[3px] bg-white/20">
+                                    <div
+                                      className="h-full bg-white"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Episode Details */}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-mono text-zinc-400">
+                                    {formatEpisodeCode(ep) ?? epLabel}
+                                  </span>
+                                  {isCurrent ? (
+                                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-white text-zinc-950">
+                                      Playing
+                                    </span>
+                                  ) : ep.watched ? (
+                                    <span className="text-[10px] font-mono text-zinc-500">
+                                      Watched
+                                    </span>
+                                  ) : ep.position_secs > 5 &&
+                                    ep.duration_secs > 0 ? (
+                                    <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                                      {formatTime(ep.position_secs)} /{" "}
+                                      {formatTime(ep.duration_secs)}
+                                    </span>
+                                  ) : ep.duration_secs > 0 ? (
+                                    <span className="text-[10px] font-mono text-zinc-500 tabular-nums">
+                                      {formatTime(ep.duration_secs)}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p
+                                  className={`text-[12px] truncate mt-0.5 ${
+                                    isCurrent
+                                      ? "font-semibold text-white"
+                                      : "font-medium text-zinc-200"
+                                  }`}
+                                >
+                                  {ep.episode_title ||
+                                    (ep.episode != null
+                                      ? `Episode ${ep.episode}`
+                                      : ep.file_name)}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
               {/* Audio Popover */}
               {openMenu === "audio" && (

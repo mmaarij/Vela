@@ -34,6 +34,7 @@ import type {
   OpenSubtitlesStatus,
   SourceRecord,
   TmdbStatus,
+  TvSeasonGroup,
   TvShowGroup,
   UpdateInfo,
   UpdateProgress,
@@ -75,31 +76,45 @@ function itemSubtitle(item: MediaItem): string {
   return item.year ? String(item.year) : item.file_name;
 }
 
+function getOrderedSeasonsForShow(
+  library: LibraryPayload,
+  tmdbId: number | null | undefined,
+  title: string
+): TvSeasonGroup[] {
+  const show = library.tv_shows.find(
+    (s) =>
+      (tmdbId != null && s.tmdb_id === tmdbId) ||
+      s.title.toLowerCase() === title.toLowerCase()
+  );
+  if (!show) return [];
+
+  return [...show.seasons]
+    .sort((a, b) => a.season_number - b.season_number)
+    .map((season) => ({
+      season_number: season.season_number,
+      episodes: [...season.episodes].sort((a, b) => {
+        const ea = a.episode ?? Number.MAX_SAFE_INTEGER;
+        const eb = b.episode ?? Number.MAX_SAFE_INTEGER;
+        if (ea !== eb) return ea - eb;
+        return a.file_name.localeCompare(b.file_name);
+      }),
+    }));
+}
+
 function findNextEpisode(
   library: LibraryPayload,
   current: MediaItem
 ): MediaItem | null {
   if (current.media_type !== "tv") return null;
 
-  const show = library.tv_shows.find(
-    (s) =>
-      (current.tmdb_id != null && s.tmdb_id === current.tmdb_id) ||
-      s.title.toLowerCase() === current.title.toLowerCase()
-  );
-  if (!show) return null;
-
-  const orderedSeasons = [...show.seasons].sort(
-    (a, b) => a.season_number - b.season_number
+  const orderedSeasons = getOrderedSeasonsForShow(
+    library,
+    current.tmdb_id,
+    current.title
   );
   const flatEpisodes: MediaItem[] = [];
   for (const season of orderedSeasons) {
-    const sortedEps = [...season.episodes].sort((a, b) => {
-      const ea = a.episode ?? Number.MAX_SAFE_INTEGER;
-      const eb = b.episode ?? Number.MAX_SAFE_INTEGER;
-      if (ea !== eb) return ea - eb;
-      return a.file_name.localeCompare(b.file_name);
-    });
-    flatEpisodes.push(...sortedEps);
+    flatEpisodes.push(...season.episodes);
   }
 
   const idx = flatEpisodes.findIndex(
@@ -367,11 +382,26 @@ export const App: React.FC = () => {
     : library.tv_shows;
 
   if (activePlayback) {
+    const liveSeasons = activePlayback.isTvEpisode
+      ? getOrderedSeasonsForShow(
+          library,
+          activePlayback.tmdbId,
+          activePlayback.title
+        )
+      : undefined;
     return (
       <PlayerOverlay
-        playback={activePlayback}
+        playback={
+          liveSeasons && liveSeasons.length > 0
+            ? { ...activePlayback, seasons: liveSeasons }
+            : activePlayback
+        }
         onPlayNext={(nextItem) => {
           handlePlayItem(nextItem, { fromStart: true });
+          refreshData();
+        }}
+        onSelectEpisode={(episode) => {
+          handlePlayItem(episode);
           refreshData();
         }}
         onClose={() => {

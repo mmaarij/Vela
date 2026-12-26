@@ -81,6 +81,7 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 | `←` / `→` | Seek -10s / +10s |
 | `↑` / `↓` | Volume Up / Down |
 | `M` | Mute / Unmute |
+| `E` | Toggle Episodes List (TV shows) |
 | `Shift + N` | Next Episode (TV shows) |
 | `F` or Double-click | Toggle Fullscreen |
 | `Esc` | Close menu -> Exit fullscreen -> Back to library |

@@ -110,6 +110,7 @@ export interface ActivePlayback {
   badges?: string[];
   resumePosition?: number;
   nextEpisode?: MediaItem | null;
+  seasons?: TvSeasonGroup[];
 }
 
 export interface MpvChapter {
