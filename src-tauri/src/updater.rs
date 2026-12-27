@@ -292,6 +292,30 @@ fn build_windows_update_script(
     log_path: &str,
 ) -> String {
     let esc = |s: &str| s.replace('\'', "''");
+    let candidates_expr = format!(
+        "@(\r\n\
+         (Join-Path $env:LOCALAPPDATA 'Vela\\vela.exe'),\r\n\
+         (Join-Path $env:LOCALAPPDATA 'Vela\\Vela.exe'),\r\n\
+         (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\vela.exe'),\r\n\
+         (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\Vela.exe'),\r\n\
+         (Join-Path $env:ProgramFiles 'Vela\\vela.exe'),\r\n\
+         (Join-Path $env:ProgramFiles 'Vela\\Vela.exe'),\r\n\
+         '{}'\r\n\
+         )",
+        esc(current_exe)
+    );
+    build_windows_update_script_inner(pid, installer_path, log_path, &candidates_expr, "vela")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_update_script_inner(
+    pid: u32,
+    installer_path: &str,
+    log_path: &str,
+    candidates_expr: &str,
+    process_name: &str,
+) -> String {
+    let esc = |s: &str| s.replace('\'', "''");
     let is_msi = installer_path.to_lowercase().ends_with(".msi");
 
     let silent_install_expr = if is_msi {
@@ -345,31 +369,43 @@ fn build_windows_update_script(
            }}\r\n\
          }}\r\n\
          Start-Sleep -Milliseconds 600\r\n\
-         $alreadyRunning = Get-Process -Name 'vela' -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {pid} }}\r\n\
+         $alreadyRunning = Get-Process -Name '{process_name}' -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne {pid} }}\r\n\
          if ($alreadyRunning) {{\r\n\
            Write-Log 'Vela is already running; skipping manual relaunch'\r\n\
          }} else {{\r\n\
-           $candidates = @(\r\n\
-             (Join-Path $env:LOCALAPPDATA 'Vela\\vela.exe'),\r\n\
-             (Join-Path $env:LOCALAPPDATA 'Vela\\Vela.exe'),\r\n\
-             (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\vela.exe'),\r\n\
-             (Join-Path $env:LOCALAPPDATA 'Programs\\Vela\\Vela.exe'),\r\n\
-             (Join-Path $env:ProgramFiles 'Vela\\vela.exe'),\r\n\
-             (Join-Path $env:ProgramFiles 'Vela\\Vela.exe'),\r\n\
-             '{current_exe}'\r\n\
-           )\r\n\
+           $candidates = {candidates_expr}\r\n\
+           $launched = $false\r\n\
            foreach ($exe in $candidates) {{\r\n\
              if ($exe -and (Test-Path -LiteralPath $exe)) {{\r\n\
                Write-Log \"Relaunching $exe\"\r\n\
-               Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe -Parent)\r\n\
-               break\r\n\
+               try {{\r\n\
+                 $workDir = [System.IO.Path]::GetDirectoryName($exe)\r\n\
+                 $child = Start-Process -FilePath $exe -WorkingDirectory $workDir -WindowStyle Normal -PassThru -ErrorAction Stop\r\n\
+                 Write-Log \"Relaunched $exe (PID $($child.Id))\"\r\n\
+                 $launched = $true\r\n\
+                 break\r\n\
+               }} catch {{\r\n\
+                 Write-Log \"Start-Process relaunch failed for $exe : $_\"\r\n\
+                 try {{\r\n\
+                   Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + $exe + '\"') -ErrorAction Stop\r\n\
+                   Write-Log \"Relaunched via explorer.exe: $exe\"\r\n\
+                   $launched = $true\r\n\
+                   break\r\n\
+                 }} catch {{\r\n\
+                   Write-Log \"Explorer relaunch failed for $exe : $_\"\r\n\
+                 }}\r\n\
+               }}\r\n\
              }}\r\n\
+           }}\r\n\
+           if (-not $launched) {{\r\n\
+             Write-Log 'No candidate executable could be relaunched'\r\n\
            }}\r\n\
          }}\r\n",
         pid = pid,
         installer = esc(installer_path),
-        current_exe = esc(current_exe),
         log_path = esc(log_path),
+        candidates_expr = candidates_expr,
+        process_name = esc(process_name),
         silent_install_expr = silent_install_expr,
         interactive_install_expr = interactive_install_expr,
     )
@@ -491,28 +527,87 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn hidden_powershell_launcher_executes_script() {
-        let dir = std::env::temp_dir().join(format!("vela-ps-test-{}", uuid::Uuid::new_v4()));
+    fn windows_update_script_runs_installer_and_relaunch_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("vela-upd-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script_path = dir.join("test.ps1");
-        let marker_path = dir.join("ran.txt");
-        let esc_marker = marker_path.to_string_lossy().replace('\'', "''");
+
+        let installer_cmd = dir.join("fake-installer.cmd");
+        let installed_marker = dir.join("installed.txt");
+        let relaunch_cmd = dir.join("fake-vela.cmd");
+        let relaunched_marker = dir.join("relaunched.txt");
+        let script_path = dir.join("apply-update.ps1");
+        let log_path = dir.join("update.log");
+
         std::fs::write(
-            &script_path,
-            format!("\u{FEFF}Set-Content -LiteralPath '{esc_marker}' -Value 'ok' -Encoding UTF8\r\n"),
+            &installer_cmd,
+            format!("@echo off\r\necho %* > \"{}\"\r\nexit /b 0\r\n", installed_marker.display()),
         )
         .unwrap();
+        std::fs::write(
+            &relaunch_cmd,
+            format!("@echo off\r\necho %CD% > \"{}\"\r\nexit /b 0\r\n", relaunched_marker.display()),
+        )
+        .unwrap();
+
+        let esc_relaunch = relaunch_cmd.to_string_lossy().replace('\'', "''");
+        let candidates_expr = format!("@('{esc_relaunch}')");
+        // Use a non-existent PID so Wait-Process finishes immediately
+        let script = build_windows_update_script_inner(
+            999_999,
+            &installer_cmd.to_string_lossy(),
+            &log_path.to_string_lossy(),
+            &candidates_expr,
+            "vela_nonexistent_test_proc",
+        );
+        std::fs::write(&script_path, script).unwrap();
 
         let mut child = spawn_hidden_powershell_script(&script_path).expect("spawn powershell");
         let status = child.wait().expect("wait powershell");
         assert!(status.success());
-        assert_eq!(
-            std::fs::read_to_string(&marker_path)
-                .expect("marker written")
-                .trim_start_matches('\u{FEFF}')
-                .trim(),
-            "ok"
+
+        // Give the relaunched .cmd a brief moment to flush its marker file
+        for _ in 0..30 {
+            if relaunched_marker.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+
+        let log_text = std::fs::read_to_string(&log_path)
+            .expect("update.log written")
+            .trim_start_matches('\u{FEFF}')
+            .to_string();
+        assert!(
+            log_text.contains("Silent installer exit code: 0"),
+            "unexpected update.log:\n{log_text}"
         );
+        assert!(
+            log_text.contains("Relaunched "),
+            "relaunch did not succeed in update.log:\n{log_text}"
+        );
+        assert!(
+            !log_text.contains("failed"),
+            "found failure in update.log:\n{log_text}"
+        );
+
+        let installed_args = std::fs::read_to_string(&installed_marker)
+            .expect("fake installer ran")
+            .trim()
+            .to_string();
+        assert!(
+            installed_args.contains("/S") && installed_args.contains("/UPDATE"),
+            "expected /S /UPDATE args, got: {installed_args}"
+        );
+
+        let relaunched_cwd = std::fs::read_to_string(&relaunched_marker)
+            .expect("fake vela relaunched")
+            .trim()
+            .to_string();
+        assert_eq!(
+            relaunched_cwd.to_lowercase(),
+            dir.to_string_lossy().to_lowercase()
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
