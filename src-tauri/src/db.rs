@@ -39,6 +39,7 @@ pub struct MediaItem {
     pub hdr: Option<String>,
     pub audio: Option<String>,
     pub tmdb_id: Option<i64>,
+    pub imdb_id: Option<String>,
     pub poster_url: Option<String>,
     pub backdrop_url: Option<String>,
     pub overview: Option<String>,
@@ -111,6 +112,7 @@ pub struct UpsertMediaInput<'a> {
 
 pub struct MetadataPatch {
     pub tmdb_id: Option<i64>,
+    pub imdb_id: Option<String>,
     pub title: Option<String>,
     pub year: Option<i32>,
     pub poster_url: Option<String>,
@@ -193,6 +195,7 @@ impl Database {
                 hdr TEXT,
                 audio TEXT,
                 tmdb_id INTEGER,
+                imdb_id TEXT,
                 poster_url TEXT,
                 backdrop_url TEXT,
                 overview TEXT,
@@ -227,6 +230,7 @@ impl Database {
         ensure_column(&conn, "media_items", "genres", "TEXT")?;
         ensure_column(&conn, "media_items", "episode_title", "TEXT")?;
         ensure_column(&conn, "media_items", "still_url", "TEXT")?;
+        ensure_column(&conn, "media_items", "imdb_id", "TEXT")?;
         ensure_column(
             &conn,
             "media_items",
@@ -424,19 +428,21 @@ impl Database {
         conn.execute(
             "UPDATE media_items SET
                 tmdb_id = COALESCE(?1, tmdb_id),
-                title = COALESCE(?2, title),
-                year = COALESCE(?3, year),
-                poster_url = COALESCE(?4, poster_url),
-                backdrop_url = COALESCE(?5, backdrop_url),
-                overview = COALESCE(?6, overview),
-                rating = COALESCE(?7, rating),
-                genres = COALESCE(?8, genres),
-                episode_title = COALESCE(?9, episode_title),
-                still_url = COALESCE(?10, still_url),
+                imdb_id = COALESCE(?2, imdb_id),
+                title = COALESCE(?3, title),
+                year = COALESCE(?4, year),
+                poster_url = COALESCE(?5, poster_url),
+                backdrop_url = COALESCE(?6, backdrop_url),
+                overview = COALESCE(?7, overview),
+                rating = COALESCE(?8, rating),
+                genres = COALESCE(?9, genres),
+                episode_title = COALESCE(?10, episode_title),
+                still_url = COALESCE(?11, still_url),
                 metadata_fetched = 1
-             WHERE id = ?11",
+             WHERE id = ?12",
             params![
                 patch.tmdb_id,
+                patch.imdb_id,
                 patch.title,
                 patch.year,
                 patch.poster_url,
@@ -453,12 +459,37 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_item_imdb_id(&self, media_id: i64, imdb_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET imdb_id = ?1 WHERE id = ?2",
+            params![imdb_id, media_id],
+        )
+        .map_err(|e| format!("Failed to save IMDb ID: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_imdb_id_for_tmdb(
+        &self,
+        media_type: &str,
+        tmdb_id: i64,
+        imdb_id: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET imdb_id = ?1 WHERE media_type = ?2 AND tmdb_id = ?3",
+            params![imdb_id, media_type, tmdb_id],
+        )
+        .map_err(|e| format!("Failed to cache IMDb ID by TMDB ID: {e}"))?;
+        Ok(())
+    }
+
     pub fn get_media_item(&self, media_id: i64) -> Result<MediaItem, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
             "SELECT m.id, m.source_id, s.kind, m.file_path, m.file_name, m.file_size, m.media_type, m.title,
                     m.year, m.season, m.episode, m.resolution, m.codec, m.hdr, m.audio,
-                    m.tmdb_id, m.poster_url, m.backdrop_url, m.overview,
+                    m.tmdb_id, m.imdb_id, m.poster_url, m.backdrop_url, m.overview,
                     m.rating, m.genres, m.episode_title, m.still_url, m.metadata_fetched,
                     m.position_secs, m.duration_secs, m.watched, m.last_played_at, m.added_at
              FROM media_items m
@@ -476,7 +507,7 @@ impl Database {
             .prepare(
                 "SELECT m.id, m.source_id, s.kind, m.file_path, m.file_name, m.file_size, m.media_type, m.title,
                         m.year, m.season, m.episode, m.resolution, m.codec, m.hdr, m.audio,
-                        m.tmdb_id, m.poster_url, m.backdrop_url, m.overview,
+                        m.tmdb_id, m.imdb_id, m.poster_url, m.backdrop_url, m.overview,
                         m.rating, m.genres, m.episode_title, m.still_url, m.metadata_fetched,
                         m.position_secs, m.duration_secs, m.watched, m.last_played_at, m.added_at
                  FROM media_items m
@@ -514,19 +545,20 @@ impl Database {
             hdr: row.get(13)?,
             audio: row.get(14)?,
             tmdb_id: row.get(15)?,
-            poster_url: row.get(16)?,
-            backdrop_url: row.get(17)?,
-            overview: row.get(18)?,
-            rating: row.get(19)?,
-            genres: row.get(20)?,
-            episode_title: row.get(21)?,
-            still_url: row.get(22)?,
-            metadata_fetched: row.get::<_, i32>(23)? != 0,
-            position_secs: row.get(24)?,
-            duration_secs: row.get(25)?,
-            watched: row.get::<_, i32>(26)? != 0,
-            last_played_at: row.get(27)?,
-            added_at: row.get(28)?,
+            imdb_id: row.get(16)?,
+            poster_url: row.get(17)?,
+            backdrop_url: row.get(18)?,
+            overview: row.get(19)?,
+            rating: row.get(20)?,
+            genres: row.get(21)?,
+            episode_title: row.get(22)?,
+            still_url: row.get(23)?,
+            metadata_fetched: row.get::<_, i32>(24)? != 0,
+            position_secs: row.get(25)?,
+            duration_secs: row.get(26)?,
+            watched: row.get::<_, i32>(27)? != 0,
+            last_played_at: row.get(28)?,
+            added_at: row.get(29)?,
         })
     }
 

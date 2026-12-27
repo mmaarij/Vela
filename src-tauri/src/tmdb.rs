@@ -71,6 +71,7 @@ struct TmdbGenre {
 #[derive(Deserialize)]
 struct TmdbMovieDetail {
     id: i64,
+    imdb_id: Option<String>,
     title: Option<String>,
     release_date: Option<String>,
     overview: Option<String>,
@@ -79,6 +80,11 @@ struct TmdbMovieDetail {
     vote_average: Option<f64>,
     #[serde(default)]
     genres: Vec<TmdbGenre>,
+}
+
+#[derive(Deserialize)]
+struct TmdbExternalIds {
+    imdb_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -277,6 +283,29 @@ async fn fetch_tv_detail(client: &Client, key: &str, tmdb_id: i64) -> Result<Tmd
     resp.json().await.map_err(|e| e.to_string())
 }
 
+pub async fn fetch_external_imdb_id(
+    key: &str,
+    media_type: &str,
+    tmdb_id: i64,
+) -> Result<Option<String>, String> {
+    let client = Client::new();
+    let kind = if media_type == "tv" { "tv" } else { "movie" };
+    let resp = apply_auth(
+        client.get(format!("{TMDB_API_BASE}/{kind}/{tmdb_id}/external_ids")),
+        key,
+    )
+    .send()
+    .await
+    .map_err(|e| format!("TMDB external IDs failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("TMDB external IDs HTTP {}", resp.status()));
+    }
+    let body: TmdbExternalIds = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(body
+        .imdb_id
+        .and_then(|s| crate::introdb::normalize_imdb_id(&s)))
+}
+
 async fn fetch_season_detail(
     client: &Client,
     key: &str,
@@ -321,6 +350,9 @@ pub async fn apply_movie_match(
         media_id,
         &MetadataPatch {
             tmdb_id: Some(detail.id),
+            imdb_id: detail
+                .imdb_id
+                .and_then(|s| crate::introdb::normalize_imdb_id(&s)),
             title: detail.title,
             year: parse_year(detail.release_date.as_deref()),
             poster_url: img_url(TMDB_IMG_POSTER, detail.poster_path.as_deref()),
@@ -358,6 +390,10 @@ pub async fn apply_tv_show_match(
     let show_backdrop = img_url(TMDB_IMG_BACKDROP, show.backdrop_path.as_deref());
     let show_overview = show.overview.filter(|s| !s.is_empty());
     let show_rating = show.vote_average.filter(|&v| v > 0.0);
+    let show_imdb_id = fetch_external_imdb_id(key, "tv", tmdb_id)
+        .await
+        .ok()
+        .flatten();
 
     // Fetch each unique season once
     let mut season_cache: HashMap<i32, HashMap<i32, TmdbEpisodeDetail>> = HashMap::new();
@@ -384,6 +420,7 @@ pub async fn apply_tv_show_match(
             ep.id,
             &MetadataPatch {
                 tmdb_id: Some(show.id),
+                imdb_id: show_imdb_id.clone(),
                 title: show.name.clone(),
                 year: show_year,
                 poster_url: show_poster.clone(),

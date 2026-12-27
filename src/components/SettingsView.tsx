@@ -373,11 +373,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <label className="flex items-center justify-between gap-4 cursor-pointer pt-3 border-t border-white/[0.06]">
             <div>
               <div className="text-[13px] font-medium text-zinc-100">
-                Skip Intro & Recap Buttons
+                Skip Intro, Recap & Credits Buttons
               </div>
               <div className="text-[12px] text-zinc-500">
-                Detect intro, recap, and credits chapters (with smart fallback
-                for TV episodes)
+                Use community-timed IntroDB timestamps for TV and movies
+                (including Skip to Post-Credits), falling back to embedded
+                chapters
               </div>
             </div>
             <button

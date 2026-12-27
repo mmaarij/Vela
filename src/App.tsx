@@ -276,6 +276,8 @@ export const App: React.FC = () => {
       setActivePlayback({
         mediaId: item.id,
         tmdbId: item.tmdb_id,
+        imdbId: item.imdb_id,
+        year: item.year,
         season: item.season,
         episode: item.episode,
         isTvEpisode: isTv,

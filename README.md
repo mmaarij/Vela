@@ -67,7 +67,7 @@ Apple devices have **Infuse** (iOS, iPadOS, macOS, Apple TV, and visionOS), and 
 ### Native Playback Engine (`libmpv`)
 - Hardware-accelerated D3D11 rendering (`vo=gpu`, `gpu-api=d3d11`, `hwdec=auto-safe`) embedded behind a crisp frameless floating HUD.
 - Live **Audio Track** and **Subtitle Track** switching, playback speed control (`0.5x` to `2x`), and automatic watch-progress saving and resume.
-- **Skip Intro, Skip Recap, Skip Credits & Autoplay Next Episode:** Automatically detects embedded MKV/MP4 chapter markers (with smart TV episode fallbacks) to show Netflix-style Skip Intro/Recap pills and an Up Next countdown card across seasons, both configurable in Settings.
+- **Skip Intro, Skip Recap, Skip Credits & Autoplay Next Episode:** Powered by [IntroDB](https://introdb.app/) community timestamps (with automatic embedded MKV/MP4 chapter and TV episode fallbacks) for accurate Skip Intro, Skip Recap, Skip Credits, movie **Skip to Post-Credits**, and Up Next countdowns across seasons, all configurable in Settings.
 - **In-Player Episode List & Windows SMTC:** Browse seasons and switch episodes directly inside the player HUD, and control playback from Windows 11 Quick Settings, Lock Screen, and hardware media keys with live artwork and timeline progress.
 - 128 MiB demuxer buffering for smooth seeking on high-bitrate 4K remote streams.
 
@@ -211,4 +211,5 @@ To ship builds with **out-of-the-box TMDB metadata** (no user API key setup requ
 
 - Video playback powered by [mpv / libmpv](https://mpv.io/) (Windows LGPL builds by [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild)).
 - Metadata and artwork provided by [The Movie Database (TMDB)](https://www.themoviedb.org/). *This product uses the TMDB API but is not endorsed or certified by TMDB.*
+- Community intro, recap, credits, and post-credits timestamps provided by [IntroDB](https://introdb.app/).
 - Subtitle search powered by [OpenSubtitles.com](https://www.opensubtitles.com/).

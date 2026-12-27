@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod introdb;
 mod mpv;
 mod parser;
 mod proxy;
@@ -69,6 +70,7 @@ pub fn run() {
             commands::list_local_sidecar_subtitles,
             commands::check_for_updates,
             commands::install_update_and_relaunch,
+            commands::get_skip_segments,
             commands::smtc_update_metadata,
             commands::smtc_update_playback,
             commands::smtc_clear,

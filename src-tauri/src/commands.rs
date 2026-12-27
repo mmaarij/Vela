@@ -1,4 +1,5 @@
 use crate::db::{Database, LibraryPayload, PlaybackProgress, SourceRecord};
+use crate::introdb::{self, IntroDbSegments};
 use crate::mpv::MpvState;
 use crate::scanner::{scan_local_source, ScanResult};
 use crate::secrets;
@@ -411,6 +412,101 @@ pub async fn install_update_and_relaunch(
     asset_name: String,
 ) -> Result<(), String> {
     updater::download_and_install_update(&app, &mpv, &download_url, &asset_name).await
+}
+
+// ---------------------------------------------------------------------------
+// IntroDB Skip Segments (Intro, Recap, Credits & Post-Credits)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn get_skip_segments(
+    db: State<'_, Arc<Database>>,
+    media_id: Option<i64>,
+    tmdb_id: Option<i64>,
+    imdb_id: Option<String>,
+    is_movie: bool,
+    season: Option<i32>,
+    episode: Option<i32>,
+    title: Option<String>,
+    year: Option<i32>,
+) -> Result<Option<IntroDbSegments>, String> {
+    let mut resolved_imdb = imdb_id.as_deref().and_then(introdb::normalize_imdb_id);
+    let mut resolved_tmdb = tmdb_id;
+    let mut resolved_season = season;
+    let mut resolved_episode = episode;
+    let mut resolved_title = title;
+    let mut resolved_year = year;
+
+    if let Some(mid) = media_id {
+        if let Ok(item) = db.get_media_item(mid) {
+            if resolved_imdb.is_none() {
+                resolved_imdb = item
+                    .imdb_id
+                    .as_deref()
+                    .and_then(introdb::normalize_imdb_id);
+            }
+            if resolved_tmdb.is_none() {
+                resolved_tmdb = item.tmdb_id;
+            }
+            if resolved_season.is_none() {
+                resolved_season = item.season;
+            }
+            if resolved_episode.is_none() {
+                resolved_episode = item.episode;
+            }
+            if resolved_title.is_none() {
+                resolved_title = Some(item.title);
+            }
+            if resolved_year.is_none() {
+                resolved_year = item.year;
+            }
+        }
+    }
+
+    if !is_movie && (resolved_season.is_none() || resolved_episode.is_none()) {
+        return Ok(None);
+    }
+
+    let media_kind = if is_movie { "movie" } else { "tv" };
+
+    // Resolve IMDb ID on-demand from TMDB if not cached yet
+    if resolved_imdb.is_none() {
+        if let Some(tmdb_key) = tmdb::get_tmdb_key(&db) {
+            if resolved_tmdb.is_none() {
+                if let Some(ref q) = resolved_title {
+                    let trimmed = q.trim();
+                    if !trimmed.is_empty() {
+                        if let Ok(candidates) =
+                            tmdb::search_tmdb(&tmdb_key, trimmed, media_kind, resolved_year).await
+                        {
+                            if let Some(first) = candidates.first() {
+                                resolved_tmdb = Some(first.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(tid) = resolved_tmdb {
+                if let Ok(Some(found_imdb)) =
+                    tmdb::fetch_external_imdb_id(&tmdb_key, media_kind, tid).await
+                {
+                    let _ = db.set_imdb_id_for_tmdb(media_kind, tid, &found_imdb);
+                    if let Some(mid) = media_id {
+                        let _ = db.set_item_imdb_id(mid, &found_imdb);
+                    }
+                    resolved_imdb = Some(found_imdb);
+                }
+            }
+        }
+    }
+
+    let Some(imdb) = resolved_imdb else {
+        return Ok(None);
+    };
+
+    Ok(introdb::fetch_segments(&imdb, is_movie, resolved_season, resolved_episode).await)
 }
 
 // ---------------------------------------------------------------------------

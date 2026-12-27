@@ -26,6 +26,7 @@ export interface MediaItem {
   hdr: string | null;
   audio: string | null;
   tmdb_id: number | null;
+  imdb_id: string | null;
   poster_url: string | null;
   backdrop_url: string | null;
   overview: string | null;
@@ -101,6 +102,8 @@ export interface PlaybackProgress {
 export interface ActivePlayback {
   mediaId?: number;
   tmdbId?: number | null;
+  imdbId?: string | null;
+  year?: number | null;
   season?: number | null;
   episode?: number | null;
   isTvEpisode?: boolean;
@@ -118,6 +121,25 @@ export interface ActivePlayback {
 export interface MpvChapter {
   title?: string;
   time: number;
+}
+
+export interface SkipRange {
+  start_sec: number;
+  end_sec: number;
+  confidence: number | null;
+  submission_count: number | null;
+}
+
+export interface IntroDbSegments {
+  imdb_id: string;
+  is_movie: boolean;
+  intro: SkipRange | null;
+  recap: SkipRange | null;
+  outro: SkipRange | null;
+  post_credits: SkipRange | null;
+  no_intro: boolean;
+  no_recap: boolean;
+  no_outro: boolean;
 }
 
 export interface TmdbStatus {

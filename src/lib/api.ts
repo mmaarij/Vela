@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   DownloadedSubtitle,
+  IntroDbSegments,
   LibraryPayload,
   MetadataSyncResult,
   OpenSubtitlesStatus,
@@ -291,4 +292,26 @@ export async function onUpdateProgress(
   return listen<UpdateProgress>("vela://update-progress", (e) =>
     handler(e.payload)
   );
+}
+
+export async function getSkipSegments(params: {
+  mediaId?: number;
+  tmdbId?: number | null;
+  imdbId?: string | null;
+  isMovie: boolean;
+  season?: number | null;
+  episode?: number | null;
+  title?: string | null;
+  year?: number | null;
+}): Promise<IntroDbSegments | null> {
+  return invoke<IntroDbSegments | null>("get_skip_segments", {
+    mediaId: params.mediaId ?? null,
+    tmdbId: params.tmdbId ?? null,
+    imdbId: params.imdbId ?? null,
+    isMovie: params.isMovie,
+    season: params.season ?? null,
+    episode: params.episode ?? null,
+    title: params.title ?? null,
+    year: params.year ?? null,
+  });
 }

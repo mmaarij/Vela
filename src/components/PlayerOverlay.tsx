@@ -24,7 +24,13 @@ import {
   Square,
   X,
 } from "lucide-react";
-import type { ActivePlayback, MediaItem, MpvChapter, MpvTrack } from "../types";
+import type {
+  ActivePlayback,
+  IntroDbSegments,
+  MediaItem,
+  MpvChapter,
+  MpvTrack,
+} from "../types";
 import {
   addExternalSubtitle,
   clearSmtc,
@@ -50,7 +56,11 @@ import {
   updateSmtcMetadata,
   updateSmtcPlayback,
 } from "../lib/mpv";
-import { pickSubtitleFile, savePlaybackProgress } from "../lib/api";
+import {
+  getSkipSegments,
+  pickSubtitleFile,
+  savePlaybackProgress,
+} from "../lib/api";
 import { SubtitleSearchModal } from "./SubtitleSearchModal";
 
 interface PlayerOverlayProps {
@@ -157,6 +167,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [tracks, setTracks] = useState<MpvTrack[]>([]);
   const [chapters, setChapters] = useState<MpvChapter[]>([]);
+  const [introDb, setIntroDb] = useState<IntroDbSegments | null>(null);
   const [activeAudioId, setActiveAudioId] = useState<string>("1");
   const [activeSubId, setActiveSubId] = useState<string>("no");
   const [openMenu, setOpenMenu] = useState<
@@ -779,6 +790,57 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     scheduleHideControls,
   ]);
 
+  // Fetch community-timed skip segments (intro, recap, credits, post-credits) from IntroDB
+  useEffect(() => {
+    let active = true;
+    setIntroDb(null);
+
+    if (!skipIntroEnabled && !autoplayNext) {
+      return;
+    }
+    if (
+      !playback.mediaId &&
+      !playback.tmdbId &&
+      !playback.imdbId &&
+      !playback.title
+    ) {
+      return;
+    }
+
+    getSkipSegments({
+      mediaId: playback.mediaId,
+      tmdbId: playback.tmdbId,
+      imdbId: playback.imdbId,
+      isMovie: !playback.isTvEpisode,
+      season: playback.season,
+      episode: playback.episode,
+      title: playback.title,
+      year: playback.year,
+    })
+      .then((segs) => {
+        if (active) setIntroDb(segs);
+      })
+      .catch(() => {
+        if (active) setIntroDb(null);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    autoplayNext,
+    playback.episode,
+    playback.filePath,
+    playback.imdbId,
+    playback.isTvEpisode,
+    playback.mediaId,
+    playback.season,
+    playback.title,
+    playback.tmdbId,
+    playback.year,
+    skipIntroEnabled,
+  ]);
+
   // Analyze embedded MKV/MP4 chapters for Recap, Intro/OP, and Credits markers
   const chapterMarkers = useMemo(() => {
     const sorted = [...chapters]
@@ -866,8 +928,19 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return { sorted, recap, intro, creditsStart, hasCreditsChapter };
   }, [chapters, duration, playback.isTvEpisode]);
 
+  const effectiveCreditsStart = useMemo<number | null>(() => {
+    if (duration <= 0) return null;
+    if (introDb?.outro && introDb.outro.start_sec < duration - 3) {
+      return introDb.outro.start_sec;
+    }
+    if (introDb?.no_outro) {
+      return null;
+    }
+    return chapterMarkers.creditsStart;
+  }, [chapterMarkers.creditsStart, duration, introDb]);
+
   const activeSkipPrompt = useMemo<{
-    kind: "recap" | "intro";
+    kind: "recap" | "intro" | "outro" | "post_credits";
     label: string;
     targetTime: number;
   } | null>(() => {
@@ -875,52 +948,143 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       return null;
     }
 
-    const { recap, intro, sorted } = chapterMarkers;
+    const { recap: chapterRecap, intro: chapterIntro, sorted } = chapterMarkers;
 
-    if (
-      recap &&
-      !dismissedSkipKinds.recap &&
-      timePos >= recap.start &&
-      timePos < recap.end - 1.5
-    ) {
-      return { kind: "recap", label: recap.label, targetTime: recap.end };
+    // 1. TV Recap (IntroDB takes priority; honor community no_recap flag)
+    if (playback.isTvEpisode && !dismissedSkipKinds.recap) {
+      const dbRecap = introDb?.recap;
+      if (dbRecap && dbRecap.start_sec < duration - 2) {
+        const end = Math.min(duration - 1, dbRecap.end_sec);
+        if (timePos >= dbRecap.start_sec && timePos < end - 1.5) {
+          return { kind: "recap", label: "Skip Recap", targetTime: end };
+        }
+      } else if (
+        !introDb?.no_recap &&
+        chapterRecap &&
+        timePos >= chapterRecap.start &&
+        timePos < chapterRecap.end - 1.5
+      ) {
+        return {
+          kind: "recap",
+          label: chapterRecap.label,
+          targetTime: chapterRecap.end,
+        };
+      }
     }
 
-    if (
-      intro &&
-      !dismissedSkipKinds.intro &&
-      timePos >= intro.start &&
-      timePos < intro.end - 1.5
-    ) {
-      return { kind: "intro", label: intro.label, targetTime: intro.end };
+    // 2. TV Intro (IntroDB takes priority; honor community no_intro flag before falling back)
+    if (playback.isTvEpisode && !dismissedSkipKinds.intro) {
+      const dbIntro = introDb?.intro;
+      if (dbIntro && dbIntro.start_sec < duration - 2) {
+        const end = Math.min(duration - 1, dbIntro.end_sec);
+        if (timePos >= dbIntro.start_sec && timePos < end - 1.5) {
+          return { kind: "intro", label: "Skip Intro", targetTime: end };
+        }
+      } else if (!introDb?.no_intro) {
+        if (
+          chapterIntro &&
+          timePos >= chapterIntro.start &&
+          timePos < chapterIntro.end - 1.5
+        ) {
+          return {
+            kind: "intro",
+            label: chapterIntro.label,
+            targetTime: chapterIntro.end,
+          };
+        }
+
+        // Heuristic Skip Intro fallback for TV episodes without IntroDB or chapter markers
+        if (
+          !chapterIntro &&
+          duration >= 900 &&
+          timePos >= 15 &&
+          timePos <= 210
+        ) {
+          const nextBoundary = sorted.find(
+            (c) => c.time >= timePos + 30 && c.time <= timePos + 130
+          );
+          const targetTime = nextBoundary
+            ? nextBoundary.time
+            : Math.min(duration - 5, timePos + 85);
+          return { kind: "intro", label: "Skip Intro", targetTime };
+        }
+      }
     }
 
-    // Heuristic Skip Intro fallback for TV episodes that have no intro chapter marker
+    // 3. Movie Credits -> Skip to Post-Credits or Skip Credits (powered by IntroDB + chapters)
+    if (!playback.isTvEpisode) {
+      const dbOutro = introDb?.outro;
+      const dbPost = introDb?.post_credits;
+      const creditsStart =
+        dbOutro && dbOutro.start_sec < duration - 3
+          ? dbOutro.start_sec
+          : chapterMarkers.creditsStart;
+
+      if (
+        dbPost &&
+        creditsStart != null &&
+        dbPost.start_sec < duration - 2 &&
+        timePos >= creditsStart &&
+        timePos < dbPost.start_sec - 2
+      ) {
+        if (dismissedSkipKinds.post_credits) {
+          return null;
+        }
+        return {
+          kind: "post_credits",
+          label: "Skip to Post-Credits",
+          targetTime: dbPost.start_sec,
+        };
+      }
+
+      if (
+        dbOutro &&
+        !dismissedSkipKinds.outro &&
+        dbOutro.start_sec < duration - 3
+      ) {
+        const end = Math.min(duration - 1, dbOutro.end_sec);
+        if (timePos >= dbOutro.start_sec && timePos < end - 1.5) {
+          return {
+            kind: "outro",
+            label: "Skip Credits",
+            targetTime: end,
+          };
+        }
+      }
+    }
+
+    // 4. TV Finale / Last Episode Credits -> Skip Credits if there is content after the outro
     if (
-      !intro &&
       playback.isTvEpisode &&
-      duration >= 900 &&
-      !dismissedSkipKinds.intro &&
-      timePos >= 15 &&
-      timePos <= 210
+      !playback.nextEpisode &&
+      introDb?.outro &&
+      !dismissedSkipKinds.outro &&
+      introDb.outro.end_sec < duration - 5
     ) {
-      const nextBoundary = sorted.find(
-        (c) => c.time >= timePos + 30 && c.time <= timePos + 130
-      );
-      const targetTime = nextBoundary
-        ? nextBoundary.time
-        : Math.min(duration - 5, timePos + 85);
-      return { kind: "intro", label: "Skip Intro", targetTime };
+      if (
+        timePos >= introDb.outro.start_sec &&
+        timePos < introDb.outro.end_sec - 1.5
+      ) {
+        return {
+          kind: "outro",
+          label: "Skip Credits",
+          targetTime: introDb.outro.end_sec,
+        };
+      }
     }
 
     return null;
   }, [
     chapterMarkers,
     dismissedSkipKinds.intro,
+    dismissedSkipKinds.outro,
+    dismissedSkipKinds.post_credits,
     dismissedSkipKinds.recap,
     duration,
     errorMsg,
+    introDb,
     playback.isTvEpisode,
+    playback.nextEpisode,
     skipIntroEnabled,
     timePos,
     videoReady,
@@ -933,8 +1097,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       !errorMsg &&
       duration > 0 &&
       (eofReached ||
-        (chapterMarkers.creditsStart != null &&
-          timePos >= chapterMarkers.creditsStart))
+        (effectiveCreditsStart != null && timePos >= effectiveCreditsStart))
   );
 
   const showUpNextCard = inCreditsZone && !upNextCancelled;
@@ -971,13 +1134,17 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   const handleSkipPrompt = () => {
     if (!activeSkipPrompt) return;
-    const { kind, label, targetTime } = activeSkipPrompt;
+    const { kind, targetTime } = activeSkipPrompt;
     setDismissedSkipKinds((prev) => ({ ...prev, [kind]: true }));
     setTimePos(targetTime);
     seekAbsolute(targetTime).catch(() => {});
-    flashBanner(
-      label === "Skip Recap" ? "Skipped recap" : "Skipped intro"
-    );
+    const bannerByKind: Record<typeof kind, string> = {
+      recap: "Skipped recap",
+      intro: "Skipped intro",
+      outro: "Skipped credits",
+      post_credits: "Skipped to post-credits",
+    };
+    flashBanner(bannerByKind[kind]);
   };
 
   const audioTracks = tracks.filter((t) => t.type === "audio");
