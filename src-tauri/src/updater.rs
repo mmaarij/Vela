@@ -114,6 +114,67 @@ fn select_best_release(releases: Vec<GithubRelease>) -> Option<GithubRelease> {
     })
 }
 
+pub fn extract_changelog_notes(body: &str) -> Option<String> {
+    let normalized = body.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let delim_indices: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == "---")
+        .map(|(i, _)| i)
+        .collect();
+
+    let trim_block = |slice: &[&str]| -> Option<String> {
+        let start = slice.iter().position(|l| !l.trim().is_empty())?;
+        let end = slice.iter().rposition(|l| !l.trim().is_empty())?;
+        let block = &slice[start..=end];
+        // If the block contains a "Changelog:" header, slice from that line onward
+        let offset = block
+            .iter()
+            .position(|l| l.trim().to_ascii_lowercase().starts_with("changelog:"))
+            .unwrap_or(0);
+        let text = block[offset..].join("\n").trim().to_string();
+        (!text.is_empty()).then_some(text)
+    };
+
+    if delim_indices.len() >= 2 {
+        // Prefer the delimited section containing "Changelog:", else the first delimited section
+        let mut fallback: Option<String> = None;
+        for pair in delim_indices.windows(2) {
+            let inner = &lines[pair[0] + 1..pair[1]];
+            if let Some(block) = trim_block(inner) {
+                if block.to_ascii_lowercase().starts_with("changelog:") {
+                    return Some(block);
+                }
+                if fallback.is_none() {
+                    fallback = Some(block);
+                }
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+    }
+
+    // Fallback when a release has a "Changelog:" header followed by a single "---"
+    if let Some(cl_idx) = lines
+        .iter()
+        .position(|l| l.trim().to_ascii_lowercase().starts_with("changelog:"))
+    {
+        let end_idx = lines[cl_idx..]
+            .iter()
+            .position(|l| l.trim() == "---")
+            .map(|rel| cl_idx + rel)
+            .unwrap_or(lines.len());
+        if let Some(block) = trim_block(&lines[cl_idx..end_idx]) {
+            return Some(block);
+        }
+    }
+
+    let trimmed = normalized.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 pub async fn check_for_updates() -> Result<UpdateInfo, String> {
     let repo = get_github_repo();
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
@@ -177,7 +238,7 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
         current_version: CURRENT_VERSION.to_string(),
         latest_version: Some(latest_clean),
         update_available,
-        release_notes: release.body.filter(|b| !b.trim().is_empty()),
+        release_notes: release.body.as_deref().and_then(extract_changelog_notes),
         release_url: Some(release.html_url),
         download_url: installer.map(|a| a.browser_download_url.clone()),
         asset_name: installer.map(|a| a.name.clone()),
@@ -500,6 +561,23 @@ mod tests {
         assert!(is_newer_version("1.0.12", "1.1.0"));
         assert!(!is_newer_version("1.0.2", "v1.0.2"));
         assert!(!is_newer_version("1.0.5", "v1.0.4"));
+    }
+
+    #[test]
+    fn extracts_changelog_between_hr_delimiters() {
+        let body = "Vela v1.0.8\r\n\r\n---\r\n\r\nChangelog:\r\n- add TheIntroDB support\r\n- atomic playback state & video-audio load race condition fixed\r\n\r\n---\r\n\r\n### Downloads\r\n- NSIS Installer (.exe)\r\n";
+        let notes = extract_changelog_notes(body).expect("extracted changelog");
+        assert_eq!(
+            notes,
+            "Changelog:\n- add TheIntroDB support\n- atomic playback state & video-audio load race condition fixed"
+        );
+
+        // Legacy release notes without --- delimiters remain intact
+        let legacy = "Automated Windows build for Vela v1.0.6.\n\n**Latest change:** fix: updater";
+        assert_eq!(
+            extract_changelog_notes(legacy).as_deref(),
+            Some(legacy)
+        );
     }
 
     #[test]

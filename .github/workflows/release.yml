@@ -9,6 +9,7 @@ on:
       - "src/**"
       - "src-tauri/**"
       - "assets/**"
+      - "!assets/screenshots/**"
       - "index.html"
       - "package.json"
       - "package-lock.json"
@@ -65,12 +66,13 @@ jobs:
               if ($n -gt $maxPatch) { $maxPatch = $n }
             }
           }
+          $prevTag = if ($maxPatch -ge 0) { "v1.0.$maxPatch" } else { $null }
           $nextPatch = $maxPatch + 1
           $nextVer = "1.0.$nextPatch"
           $nextTag = "v$nextVer"
-          Write-Host "Computed next release version: $nextTag"
-          "version=$nextVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "tag=$nextTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Computed next release version: $nextTag (previous tag: $prevTag)"
+          "version=$nextVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$nextTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
           # Stamp version into package.json, Cargo.toml, and tauri.conf.json for this build
           $pkg = Get-Content "package.json" -Raw
@@ -85,9 +87,40 @@ jobs:
           $cargo = [regex]::Replace($cargo, '(?m)^version\s*=\s*"[^"]+"', "version = `"$nextVer`"", 1)
           Set-Content -Path "src-tauri/Cargo.toml" -Value $cargo -NoNewline
 
-          # Capture latest commit message for release notes
-          $commitMsg = git log -1 --pretty="%s"
-          "notes=$commitMsg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          # Collect all commits since the previous release tag (oldest to newest)
+          if ($prevTag) {
+            $rawCommits = @(git log "${prevTag}..HEAD" --no-merges --reverse --pretty=format:"%s")
+          } else {
+            $rawCommits = @(git log -n 20 --no-merges --reverse --pretty=format:"%s")
+          }
+          if ($rawCommits.Count -eq 0) {
+            $rawCommits = @(git log -1 --pretty=format:"%s")
+          }
+
+          $bullets = @()
+          foreach ($line in $rawCommits) {
+            $msg = ($line -as [string]).Trim()
+            if (-not $msg) { continue }
+            $msg = [regex]::Replace(
+              $msg,
+              '^(?i)(?:feat|fix|chore|docs|refactor|perf|style|test|build|ci|revert)(?:\([^)]*\))?!?:\s*',
+              ''
+            ).Trim()
+            if ($msg) {
+              $bullets += "- $msg"
+            }
+          }
+          if ($bullets.Count -eq 0) {
+            $bullets = @("- Maintenance and stability improvements")
+          }
+
+          $changelog = $bullets -join "`n"
+          Write-Host "Release changelog:`n$changelog"
+          @(
+            "changelog<<VELA_CHANGELOG_EOF"
+            $changelog
+            "VELA_CHANGELOG_EOF"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Download libmpv-2.dll (LGPL x86_64)
         shell: pwsh
@@ -134,9 +167,14 @@ jobs:
           tagName: ${{ steps.version.outputs.tag }}
           releaseName: "Vela ${{ steps.version.outputs.tag }}"
           releaseBody: |
-            Automated Windows build for Vela ${{ steps.version.outputs.tag }}.
+            Vela ${{ steps.version.outputs.tag }}
 
-            **Latest change:** ${{ steps.version.outputs.notes }}
+            ---
+
+            Changelog:
+            ${{ steps.version.outputs.changelog }}
+
+            ---
 
             ### Downloads
             - **NSIS Installer (`.exe`)**: Recommended for in-app auto-updates
