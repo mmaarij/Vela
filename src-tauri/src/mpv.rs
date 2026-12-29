@@ -17,9 +17,13 @@ const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_START_FILE: c_int = 6;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
+
+const MPV_END_FILE_REASON_ERROR: c_int = 4;
 
 #[repr(C)]
 struct MpvHandle {
@@ -39,6 +43,12 @@ struct MpvEventProperty {
     name: *const c_char,
     format: c_int,
     data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvEventEndFile {
+    reason: c_int,
+    error: c_int,
 }
 
 type FnMpvCreate = unsafe extern "C" fn() -> *mut MpvHandle;
@@ -196,6 +206,25 @@ struct MpvPropertyPayload {
     value: serde_json::Value,
 }
 
+#[derive(Clone, Serialize)]
+struct MpvEndFilePayload {
+    reason: i32,
+    error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct MpvPlaybackState {
+    pub vo_configured: bool,
+    pub seeking: bool,
+    pub core_idle: bool,
+    pub paused_for_cache: bool,
+    pub paused: bool,
+    pub eof_reached: bool,
+    pub has_video: bool,
+    pub time_pos: Option<f64>,
+    pub duration: Option<f64>,
+}
+
 fn set_opt(api: &LibMpvApi, handle: *mut MpvHandle, name: &str, val: &str) -> Result<(), String> {
     let c_name = CString::new(name).map_err(|e| e.to_string())?;
     let c_val = CString::new(val).map_err(|e| e.to_string())?;
@@ -262,7 +291,9 @@ impl MpvState {
             ("sub-file-paths", "Subs;Subtitles;subs;subtitles".to_string()),
             ("audio-file-auto", "fuzzy".to_string()),
             ("cache", "yes".to_string()),
+            ("cache-pause-initial", "yes".to_string()),
             ("demuxer-max-bytes", "128MiB".to_string()),
+            ("demuxer-max-back-bytes", "32MiB".to_string()),
             ("save-position-on-quit", "no".to_string()),
         ];
 
@@ -314,11 +345,34 @@ impl MpvState {
                     let ev = unsafe { &*ev_ptr };
                     match ev.event_id {
                         MPV_EVENT_SHUTDOWN => break,
+                        MPV_EVENT_START_FILE => {
+                            let _ = app_handle.emit("vela://mpv-start-file", ());
+                        }
                         MPV_EVENT_FILE_LOADED => {
                             let _ = app_handle.emit("vela://mpv-file-loaded", ());
                         }
+                        MPV_EVENT_PLAYBACK_RESTART => {
+                            let _ = app_handle.emit("vela://mpv-playback-restart", ());
+                        }
                         MPV_EVENT_END_FILE => {
-                            let _ = app_handle.emit("vela://mpv-end-file", ());
+                            let payload = if !ev.data.is_null() {
+                                let end = unsafe { &*(ev.data as *const MpvEventEndFile) };
+                                let err_str = if end.reason == MPV_END_FILE_REASON_ERROR {
+                                    Some(thread_api.err_msg(end.error))
+                                } else {
+                                    None
+                                };
+                                MpvEndFilePayload {
+                                    reason: end.reason as i32,
+                                    error: err_str,
+                                }
+                            } else {
+                                MpvEndFilePayload {
+                                    reason: 0,
+                                    error: None,
+                                }
+                            };
+                            let _ = app_handle.emit("vela://mpv-end-file", payload);
                         }
                         MPV_EVENT_PROPERTY_CHANGE => {
                             if ev.data.is_null() {
@@ -448,6 +502,52 @@ impl MpvState {
         Ok(Some(s))
     }
 
+    pub fn get_playback_state(&self) -> Result<MpvPlaybackState, String> {
+        let guard = self.inner.lock().map_err(|e| e.to_string())?;
+        let active = guard
+            .as_ref()
+            .ok_or_else(|| "mpv is not initialized".to_string())?;
+
+        let read_str = |name: &str| -> Option<String> {
+            let c_name = CString::new(name).ok()?;
+            let ptr =
+                unsafe { (active.api.get_property_string)(active.handle.0, c_name.as_ptr()) };
+            if ptr.is_null() {
+                return None;
+            }
+            let s = unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { (active.api.free)(ptr as *mut c_void) };
+            Some(s)
+        };
+
+        let read_bool = |name: &str| -> bool {
+            matches!(read_str(name).as_deref(), Some("yes") | Some("true") | Some("1"))
+        };
+        let read_f64 = |name: &str| -> Option<f64> {
+            read_str(name)
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+        };
+
+        let vid = read_str("vid");
+        let is_album_art = read_bool("current-tracks/video/albumart");
+        let has_video = matches!(vid.as_deref(), Some(v) if !v.is_empty() && v != "no") && !is_album_art;
+
+        Ok(MpvPlaybackState {
+            vo_configured: read_bool("vo-configured"),
+            seeking: read_bool("seeking"),
+            core_idle: read_bool("core-idle"),
+            paused_for_cache: read_bool("paused-for-cache"),
+            paused: read_bool("pause"),
+            eof_reached: read_bool("eof-reached"),
+            has_video,
+            time_pos: read_f64("time-pos"),
+            duration: read_f64("duration"),
+        })
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(active) = guard.take() {
@@ -526,6 +626,11 @@ pub fn mpv_get_property(
     name: String,
 ) -> Result<Option<String>, String> {
     mpv.get_property(&name)
+}
+
+#[tauri::command]
+pub fn mpv_get_playback_state(mpv: State<'_, MpvState>) -> Result<MpvPlaybackState, String> {
+    mpv.get_playback_state()
 }
 
 #[tauri::command]

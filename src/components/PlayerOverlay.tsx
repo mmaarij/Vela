@@ -36,10 +36,12 @@ import {
   clearSmtc,
   fetchChapterList,
   fetchTrackList,
-  getMpvProperty,
+  getMpvPlaybackState,
   loadVideoFile,
   onMediaControlEvent,
+  onMpvEndFile,
   onMpvFileLoaded,
+  onMpvPlaybackRestart,
   onMpvProperty,
   seekAbsolute,
   seekRelative,
@@ -494,15 +496,24 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     let mounted = true;
     let unlistenProp: (() => void) | null = null;
     let unlistenLoaded: (() => void) | null = null;
+    let unlistenRestart: (() => void) | null = null;
+    let unlistenEndFile: (() => void) | null = null;
     let readyFallbackTimer: number | null = null;
+    let reconcileTimer: number | null = null;
 
+    let loadDispatched = false;
     let isFileLoaded = false;
+    let loadedAtMs = 0;
     let isVoConfigured = false;
+    let hasVideoTrack = true;
     let isSeekingStream = false;
     let isCoreIdle = true;
     let isPausedForCache = false;
+    let isPausedStream = false;
     let hasRevealedVideo = false;
+    let attemptedAvNudge = false;
     let firstTimeAfterLoad: number | null = null;
+    let propEventSeq = 0;
 
     const clearReadyTimer = () => {
       if (readyFallbackTimer != null) {
@@ -511,18 +522,27 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       }
     };
 
+    const clearReconcileTimer = () => {
+      if (reconcileTimer != null) {
+        window.clearInterval(reconcileTimer);
+        reconcileTimer = null;
+      }
+    };
+
     const revealVideo = () => {
       if (!mounted || hasRevealedVideo) return;
       hasRevealedVideo = true;
       clearReadyTimer();
+      clearReconcileTimer();
       setVideoReady(true);
-      setBuffering(isPausedForCache);
+      setBuffering(isPausedForCache || isSeekingStream);
     };
 
     const evaluateVideoReady = (timeTicked: boolean) => {
       if (!mounted || hasRevealedVideo) return;
+      const voReady = !hasVideoTrack || isVoConfigured;
       const pipelineReady =
-        isFileLoaded && isVoConfigured && !isSeekingStream && !isCoreIdle && !isPausedForCache;
+        isFileLoaded && voReady && !isSeekingStream && !isCoreIdle && !isPausedForCache;
 
       if (!pipelineReady) {
         clearReadyTimer();
@@ -539,14 +559,124 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
             mounted &&
             !hasRevealedVideo &&
             isFileLoaded &&
-            isVoConfigured &&
+            (!hasVideoTrack || isVoConfigured) &&
             !isSeekingStream &&
             !isPausedForCache
           ) {
             revealVideo();
           }
-        }, 300);
+        }, 250);
       }
+    };
+
+    const syncPlaybackState = async (fromRestartEvent: boolean) => {
+      if (!mounted || !isFileLoaded || hasRevealedVideo) return;
+      const seqBefore = propEventSeq;
+      const snap = await getMpvPlaybackState();
+      if (!mounted || !isFileLoaded || hasRevealedVideo || !snap) return;
+
+      hasVideoTrack = snap.has_video;
+      if (snap.duration != null && snap.duration > 0) {
+        setDuration(snap.duration);
+      }
+      if (snap.time_pos != null) {
+        setTimePos(snap.time_pos);
+        if (firstTimeAfterLoad == null) {
+          firstTimeAfterLoad = snap.time_pos;
+        }
+      }
+
+      const snapVoReady = !snap.has_video || snap.vo_configured;
+      const snapReady =
+        snapVoReady &&
+        !snap.seeking &&
+        !snap.core_idle &&
+        !snap.paused_for_cache;
+
+      const timeAdvanced =
+        snap.time_pos != null &&
+        firstTimeAfterLoad != null &&
+        Math.abs(snap.time_pos - firstTimeAfterLoad) >= 0.03;
+
+      // Only apply non-ready booleans if no fresher live property event arrived mid-IPC
+      // (prevents stale IPC snapshots from clobbering core-idle/seeking back to true).
+      if (propEventSeq === seqBefore) {
+        isVoConfigured = snap.vo_configured;
+        isSeekingStream = snap.seeking;
+        isCoreIdle = snap.core_idle;
+        isPausedForCache = snap.paused_for_cache;
+        isPausedStream = snap.paused;
+        setPaused(snap.paused);
+      } else if (snap.vo_configured) {
+        isVoConfigured = true;
+      }
+
+      if (snapReady) {
+        isVoConfigured = snap.vo_configured;
+        isSeekingStream = false;
+        isCoreIdle = false;
+        isPausedForCache = false;
+        const elapsed = Date.now() - loadedAtMs;
+        if (timeAdvanced || fromRestartEvent || snap.paused || elapsed >= 250) {
+          revealVideo();
+          return;
+        }
+      }
+
+      // Safety net: if playback clock is actively advancing (audio playing) and VO is ready,
+      // never remain trapped behind the loading overlay.
+      const advancedEnough =
+        snap.time_pos != null &&
+        firstTimeAfterLoad != null &&
+        Math.abs(snap.time_pos - firstTimeAfterLoad) >= 0.15;
+      if (advancedEnough && snapVoReady && !snap.seeking) {
+        isSeekingStream = false;
+        isCoreIdle = false;
+        isPausedForCache = false;
+        revealVideo();
+        return;
+      }
+
+      // Self-healing A/V resync: if audio has been advancing for >1.2s on a video file
+      // while VO still hasn't configured, issue a single zero-delta seek to re-kick D3D11/decoder.
+      if (
+        !attemptedAvNudge &&
+        snap.has_video &&
+        !snap.vo_configured &&
+        !snap.seeking &&
+        !snap.paused &&
+        snap.time_pos != null &&
+        firstTimeAfterLoad != null &&
+        Math.abs(snap.time_pos - firstTimeAfterLoad) >= 1.2
+      ) {
+        attemptedAvNudge = true;
+        seekRelative(0).catch(() => {});
+        return;
+      }
+
+      // Hard fallback: if audio/clock has been running >2.5s post-load without error, reveal anyway
+      if (
+        snap.time_pos != null &&
+        firstTimeAfterLoad != null &&
+        Math.abs(snap.time_pos - firstTimeAfterLoad) >= 2.5 &&
+        !snap.seeking
+      ) {
+        revealVideo();
+        return;
+      }
+
+      evaluateVideoReady(timeAdvanced || isPausedStream);
+    };
+
+    const startReconcileLoop = () => {
+      clearReconcileTimer();
+      reconcileTimer = window.setInterval(() => {
+        if (!mounted || hasRevealedVideo) {
+          clearReconcileTimer();
+          return;
+        }
+        syncPlaybackState(false);
+      }, 200);
     };
 
     async function boot() {
@@ -566,9 +696,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
       try {
         unlistenProp = await onMpvProperty(({ name, value }) => {
           if (!mounted) return;
+          propEventSeq += 1;
           switch (name) {
             case "pause":
-              setPaused(Boolean(value));
+              isPausedStream = Boolean(value);
+              setPaused(isPausedStream);
               break;
             case "vo-configured":
               isVoConfigured = Boolean(value);
@@ -593,24 +725,25 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               evaluateVideoReady(false);
               break;
             case "time-pos":
-              if (typeof value === "number") {
+              if (typeof value === "number" && isFileLoaded) {
                 setTimePos(value);
-                if (
-                  isFileLoaded &&
-                  !isSeekingStream &&
-                  !isCoreIdle &&
-                  !hasRevealedVideo
-                ) {
+                if (!hasRevealedVideo && !isSeekingStream) {
                   if (firstTimeAfterLoad == null) {
                     firstTimeAfterLoad = value;
-                  } else if (Math.abs(value - firstTimeAfterLoad) >= 0.03) {
-                    evaluateVideoReady(true);
+                  } else {
+                    const delta = Math.abs(value - firstTimeAfterLoad);
+                    if (delta >= 0.03 && !isCoreIdle) {
+                      evaluateVideoReady(true);
+                    } else if (delta >= 0.2) {
+                      // Clock is clearly advancing even if a core-idle event was missed
+                      syncPlaybackState(false);
+                    }
                   }
                 }
               }
               break;
             case "duration":
-              if (typeof value === "number") setDuration(value);
+              if (typeof value === "number" && isFileLoaded) setDuration(value);
               break;
             case "volume":
               if (typeof value === "number") setVolumeState(value);
@@ -630,7 +763,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               }
               break;
             case "eof-reached":
-              setEofReached(Boolean(value));
+              if (isFileLoaded) setEofReached(Boolean(value));
               break;
             case "aid":
               setActiveAudioId(String(value ?? "no"));
@@ -642,9 +775,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         });
 
         unlistenLoaded = await onMpvFileLoaded(() => {
-          if (!mounted) return;
+          if (!mounted || !loadDispatched) return;
           isFileLoaded = true;
+          loadedAtMs = Date.now();
           firstTimeAfterLoad = null;
+          attemptedAvNudge = false;
           setEofReached(false);
           refreshTracks();
           fetchChapterList()
@@ -652,20 +787,9 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               if (mounted) setChapters(list);
             })
             .catch(() => {});
-          // Check live pipeline state in case VO was already configured (e.g. episode switch)
-          Promise.all([
-            getMpvProperty("vo-configured"),
-            getMpvProperty("seeking"),
-            getMpvProperty("core-idle"),
-          ])
-            .then(([vo, seeking, idle]) => {
-              if (!mounted) return;
-              if (vo === "yes") isVoConfigured = true;
-              if (seeking != null) isSeekingStream = seeking === "yes";
-              if (idle != null) isCoreIdle = idle === "yes";
-              evaluateVideoReady(false);
-            })
-            .catch(() => {});
+          // Atomically reconcile live mpv state and start self-healing readiness loop
+          syncPlaybackState(false);
+          startReconcileLoop();
           // Re-apply user's saved subtitle font size & vertical placement
           setSubtitleScale(loadSavedNumber(SUB_SCALE_KEY, 1.0, 0.5, 2.0)).catch(
             () => {}
@@ -675,6 +799,34 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           );
         });
 
+        unlistenRestart = await onMpvPlaybackRestart(() => {
+          if (!mounted || !isFileLoaded) return;
+          propEventSeq += 1;
+          isSeekingStream = false;
+          isCoreIdle = false;
+          if (hasRevealedVideo) {
+            setBuffering(isPausedForCache);
+          } else {
+            syncPlaybackState(true);
+          }
+        });
+
+        unlistenEndFile = await onMpvEndFile(({ reason, error }) => {
+          if (!mounted || !loadDispatched) return;
+          // MPV_END_FILE_REASON_ERROR = 4
+          if (reason === 4 && !hasRevealedVideo) {
+            clearReadyTimer();
+            clearReconcileTimer();
+            setBuffering(false);
+            setErrorMsg(
+              error
+                ? `Could not open video: ${error}`
+                : "Could not open or decode this video file."
+            );
+          }
+        });
+
+        loadDispatched = true;
         await loadVideoFile(
           playback.filePath,
           playback.resumePosition,
@@ -710,10 +862,13 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => {
       mounted = false;
       clearReadyTimer();
+      clearReconcileTimer();
       window.clearInterval(saveInterval);
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
       if (unlistenProp) unlistenProp();
       if (unlistenLoaded) unlistenLoaded();
+      if (unlistenRestart) unlistenRestart();
+      if (unlistenEndFile) unlistenEndFile();
     };
   }, [
     playback.filePath,

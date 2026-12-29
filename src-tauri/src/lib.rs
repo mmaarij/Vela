@@ -79,6 +79,7 @@ pub fn run() {
             mpv::mpv_command,
             mpv::mpv_set_property,
             mpv::mpv_get_property,
+            mpv::mpv_get_playback_state,
             mpv::mpv_get_tracks,
             mpv::mpv_get_chapters,
             mpv::mpv_stop,

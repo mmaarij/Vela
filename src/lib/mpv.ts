@@ -7,6 +7,23 @@ export interface MpvPropertyEvent {
   value: unknown;
 }
 
+export interface MpvEndFileEvent {
+  reason: number;
+  error: string | null;
+}
+
+export interface MpvPlaybackState {
+  vo_configured: boolean;
+  seeking: boolean;
+  core_idle: boolean;
+  paused_for_cache: boolean;
+  paused: boolean;
+  eof_reached: boolean;
+  has_video: boolean;
+  time_pos: number | null;
+  duration: number | null;
+}
+
 export async function loadVideoFile(
   filePath: string,
   resumeSecs?: number,
@@ -134,6 +151,14 @@ export async function getMpvProperty(name: string): Promise<string | null> {
   }
 }
 
+export async function getMpvPlaybackState(): Promise<MpvPlaybackState | null> {
+  try {
+    return await invoke<MpvPlaybackState>("mpv_get_playback_state");
+  } catch {
+    return null;
+  }
+}
+
 export async function onMpvProperty(
   handler: (event: MpvPropertyEvent) => void
 ): Promise<UnlistenFn> {
@@ -146,6 +171,20 @@ export async function onMpvFileLoaded(
   handler: () => void
 ): Promise<UnlistenFn> {
   return listen("vela://mpv-file-loaded", () => handler());
+}
+
+export async function onMpvPlaybackRestart(
+  handler: () => void
+): Promise<UnlistenFn> {
+  return listen("vela://mpv-playback-restart", () => handler());
+}
+
+export async function onMpvEndFile(
+  handler: (event: MpvEndFileEvent) => void
+): Promise<UnlistenFn> {
+  return listen<MpvEndFileEvent>("vela://mpv-end-file", (e) =>
+    handler(e.payload)
+  );
 }
 
 export interface MediaControlEventPayload {
