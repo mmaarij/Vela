@@ -376,9 +376,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Skip Intro, Recap & Credits Buttons
               </div>
               <div className="text-[12px] text-zinc-500">
-                Use community-timed IntroDB timestamps for TV and movies
-                (including Skip to Post-Credits), falling back to embedded
-                chapters
+                Use community-timed TheIntroDB and IntroDB timestamps for TV and
+                movies (including Skip to Post-Credits and Skip Preview),
+                falling back to embedded chapters
               </div>
             </div>
             <button

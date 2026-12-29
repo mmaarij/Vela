@@ -106,6 +106,7 @@ export interface ActivePlayback {
   year?: number | null;
   season?: number | null;
   episode?: number | null;
+  episodeTitle?: string | null;
   isTvEpisode?: boolean;
   filePath: string;
   title: string;
@@ -125,17 +126,16 @@ export interface MpvChapter {
 
 export interface SkipRange {
   start_sec: number;
-  end_sec: number;
-  confidence: number | null;
-  submission_count: number | null;
+  end_sec: number | null;
 }
 
-export interface IntroDbSegments {
-  imdb_id: string;
+export interface SkipSegments {
+  source: "theintrodb" | "introdb" | "merged" | string;
   is_movie: boolean;
-  intro: SkipRange | null;
-  recap: SkipRange | null;
-  outro: SkipRange | null;
+  intros: SkipRange[];
+  recaps: SkipRange[];
+  credits: SkipRange[];
+  previews: SkipRange[];
   post_credits: SkipRange | null;
   no_intro: boolean;
   no_recap: boolean;

@@ -3,12 +3,12 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   DownloadedSubtitle,
-  IntroDbSegments,
   LibraryPayload,
   MetadataSyncResult,
   OpenSubtitlesStatus,
   PlaybackProgress,
   ScanResult,
+  SkipSegments,
   SourceRecord,
   SubtitleSearchResult,
   TmdbSearchCandidate,
@@ -301,17 +301,21 @@ export async function getSkipSegments(params: {
   isMovie: boolean;
   season?: number | null;
   episode?: number | null;
+  episodeTitle?: string | null;
   title?: string | null;
   year?: number | null;
-}): Promise<IntroDbSegments | null> {
-  return invoke<IntroDbSegments | null>("get_skip_segments", {
+  durationMs?: number | null;
+}): Promise<SkipSegments | null> {
+  return invoke<SkipSegments | null>("get_skip_segments", {
     mediaId: params.mediaId ?? null,
     tmdbId: params.tmdbId ?? null,
     imdbId: params.imdbId ?? null,
     isMovie: params.isMovie,
     season: params.season ?? null,
     episode: params.episode ?? null,
+    episodeTitle: params.episodeTitle ?? null,
     title: params.title ?? null,
     year: params.year ?? null,
+    durationMs: params.durationMs ?? null,
   });
 }

@@ -1,5 +1,5 @@
 use crate::db::{Database, LibraryPayload, PlaybackProgress, SourceRecord};
-use crate::introdb::{self, IntroDbSegments};
+use crate::introdb::{self, SkipSegments};
 use crate::mpv::MpvState;
 use crate::scanner::{scan_local_source, ScanResult};
 use crate::secrets;
@@ -415,7 +415,7 @@ pub async fn install_update_and_relaunch(
 }
 
 // ---------------------------------------------------------------------------
-// IntroDB Skip Segments (Intro, Recap, Credits & Post-Credits)
+// Skip Segments (TheIntroDB v4 -> IntroDB -> Embedded Chapters)
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
@@ -428,13 +428,16 @@ pub async fn get_skip_segments(
     is_movie: bool,
     season: Option<i32>,
     episode: Option<i32>,
+    episode_title: Option<String>,
     title: Option<String>,
     year: Option<i32>,
-) -> Result<Option<IntroDbSegments>, String> {
+    duration_ms: Option<u64>,
+) -> Result<Option<SkipSegments>, String> {
     let mut resolved_imdb = imdb_id.as_deref().and_then(introdb::normalize_imdb_id);
     let mut resolved_tmdb = tmdb_id;
     let mut resolved_season = season;
     let mut resolved_episode = episode;
+    let mut resolved_ep_title = episode_title;
     let mut resolved_title = title;
     let mut resolved_year = year;
 
@@ -455,6 +458,9 @@ pub async fn get_skip_segments(
             if resolved_episode.is_none() {
                 resolved_episode = item.episode;
             }
+            if resolved_ep_title.is_none() {
+                resolved_ep_title = item.episode_title;
+            }
             if resolved_title.is_none() {
                 resolved_title = Some(item.title);
             }
@@ -469,44 +475,92 @@ pub async fn get_skip_segments(
     }
 
     let media_kind = if is_movie { "movie" } else { "tv" };
+    let tmdb_key = tmdb::get_tmdb_key(&db);
 
-    // Resolve IMDb ID on-demand from TMDB if not cached yet
-    if resolved_imdb.is_none() {
-        if let Some(tmdb_key) = tmdb::get_tmdb_key(&db) {
-            if resolved_tmdb.is_none() {
-                if let Some(ref q) = resolved_title {
-                    let trimmed = q.trim();
-                    if !trimmed.is_empty() {
-                        if let Ok(candidates) =
-                            tmdb::search_tmdb(&tmdb_key, trimmed, media_kind, resolved_year).await
-                        {
-                            if let Some(first) = candidates.first() {
-                                resolved_tmdb = Some(first.id);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some(tid) = resolved_tmdb {
-                if let Ok(Some(found_imdb)) =
-                    tmdb::fetch_external_imdb_id(&tmdb_key, media_kind, tid).await
+    // If neither TMDB ID nor IMDb ID is known yet, resolve TMDB ID by title/year
+    if resolved_tmdb.is_none() && resolved_imdb.is_none() {
+        if let (Some(ref key), Some(ref q)) = (&tmdb_key, &resolved_title) {
+            let trimmed = q.trim();
+            if !trimmed.is_empty() {
+                if let Ok(candidates) =
+                    tmdb::search_tmdb(key, trimmed, media_kind, resolved_year).await
                 {
-                    let _ = db.set_imdb_id_for_tmdb(media_kind, tid, &found_imdb);
-                    if let Some(mid) = media_id {
-                        let _ = db.set_item_imdb_id(mid, &found_imdb);
+                    if let Some(first) = candidates.first() {
+                        resolved_tmdb = Some(first.id);
                     }
-                    resolved_imdb = Some(found_imdb);
                 }
             }
         }
     }
 
-    let Some(imdb) = resolved_imdb else {
-        return Ok(None);
+    // 1. Primary: TheIntroDB v4 (accepts tmdb_id directly + duration_ms for version matching)
+    let mut primary = introdb::fetch_theintrodb_segments(
+        resolved_tmdb,
+        resolved_imdb.as_deref(),
+        is_movie,
+        resolved_season,
+        resolved_episode,
+        resolved_ep_title.as_deref(),
+        duration_ms,
+    )
+    .await;
+
+    // If TheIntroDB had everything we need, return immediately without extra network calls
+    let needs_fallback = primary
+        .as_ref()
+        .map(|s| s.needs_introdb_fallback())
+        .unwrap_or(true);
+
+    if !needs_fallback {
+        return Ok(primary);
+    }
+
+    // Resolve IMDb ID on-demand from TMDB if not cached yet (needed for IntroDB and TheIntroDB IMDb retry)
+    if resolved_imdb.is_none() {
+        if let (Some(ref key), Some(tid)) = (&tmdb_key, resolved_tmdb) {
+            if let Ok(Some(found_imdb)) =
+                tmdb::fetch_external_imdb_id(key, media_kind, tid).await
+            {
+                let _ = db.set_imdb_id_for_tmdb(media_kind, tid, &found_imdb);
+                if let Some(mid) = media_id {
+                    let _ = db.set_item_imdb_id(mid, &found_imdb);
+                }
+                resolved_imdb = Some(found_imdb);
+            }
+        }
+    }
+
+    // If TheIntroDB missed by tmdb_id and we now have an imdb_id, retry TheIntroDB by imdb_id
+    if primary.is_none() && resolved_tmdb.is_some() && resolved_imdb.is_some() {
+        primary = introdb::fetch_theintrodb_segments(
+            None,
+            resolved_imdb.as_deref(),
+            is_movie,
+            resolved_season,
+            resolved_episode,
+            resolved_ep_title.as_deref(),
+            duration_ms,
+        )
+        .await;
+    }
+
+    let still_needs_fallback = primary
+        .as_ref()
+        .map(|s| s.needs_introdb_fallback())
+        .unwrap_or(true);
+
+    if !still_needs_fallback {
+        return Ok(primary);
+    }
+
+    // 2. Secondary: IntroDB (fills any missing segment types and provides no_intro/no_recap/no_outro)
+    let secondary = if let Some(ref imdb) = resolved_imdb {
+        introdb::fetch_introdb_segments(imdb, is_movie, resolved_season, resolved_episode).await
+    } else {
+        None
     };
 
-    Ok(introdb::fetch_segments(&imdb, is_movie, resolved_season, resolved_episode).await)
+    Ok(introdb::merge_segments(primary, secondary))
 }
 
 // ---------------------------------------------------------------------------

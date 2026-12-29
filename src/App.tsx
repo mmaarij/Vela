@@ -280,6 +280,7 @@ export const App: React.FC = () => {
         year: item.year,
         season: item.season,
         episode: item.episode,
+        episodeTitle: item.episode_title,
         isTvEpisode: isTv,
         filePath: item.file_path,
         title: item.title,
