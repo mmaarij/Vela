@@ -34,6 +34,41 @@ pub fn run() {
             app.manage(database);
             app.manage(stream_proxy);
             app.manage(MpvState::default());
+
+            // Set centered, work-area-fitted restored bounds while hidden so that
+            // starting maximized (and later unmaximizing) always lands dead-center.
+            if let Some(window) = app.get_webview_window("main") {
+                let monitor = window
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| window.primary_monitor().ok().flatten());
+                if let Some(monitor) = monitor {
+                    let wa = monitor.work_area();
+                    let scale = monitor.scale_factor();
+                    let wa_w = wa.size.width as f64;
+                    let wa_h = wa.size.height as f64;
+
+                    let min_w = (960.0 * scale).min(wa_w);
+                    let min_h = (600.0 * scale).min(wa_h);
+                    let target_w = (1280.0 * scale)
+                        .min(wa_w * 0.85)
+                        .max(min_w)
+                        .min(wa_w)
+                        .round() as u32;
+                    let target_h = (760.0 * scale)
+                        .min(wa_h * 0.85)
+                        .max(min_h)
+                        .min(wa_h)
+                        .round() as u32;
+
+                    let pos_x = wa.position.x + ((wa.size.width as i32 - target_w as i32) / 2);
+                    let pos_y = wa.position.y + ((wa.size.height as i32 - target_h as i32) / 2);
+
+                    let _ = window.set_size(tauri::PhysicalSize::new(target_w, target_h));
+                    let _ = window.set_position(tauri::PhysicalPosition::new(pos_x, pos_y));
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

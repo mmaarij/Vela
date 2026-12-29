@@ -239,7 +239,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     refreshData();
     requestAnimationFrame(() => {
-      getCurrentWindow().show().catch(() => {});
+      const win = getCurrentWindow();
+      win
+        .maximize()
+        .catch(() => {})
+        .finally(() => {
+          win.show().catch(() => {});
+          win.setFocus().catch(() => {});
+        });
     });
 
     // Silently check GitHub Releases shortly after startup
