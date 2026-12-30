@@ -101,32 +101,59 @@ function getOrderedSeasonsForShow(
     }));
 }
 
-function findAdjacentEpisodes(
+function findAdjacentEpisodesByIdentity(
   library: LibraryPayload,
-  current: MediaItem
+  identity: {
+    id?: number;
+    filePath: string;
+    tmdbId?: number | null;
+    title: string;
+    isTv: boolean;
+  }
 ): { previous: MediaItem | null; next: MediaItem | null } {
-  if (current.media_type !== "tv") {
+  if (!identity.isTv) {
     return { previous: null, next: null };
   }
 
   const orderedSeasons = getOrderedSeasonsForShow(
     library,
-    current.tmdb_id,
-    current.title
+    identity.tmdbId,
+    identity.title
   );
   const flatEpisodes: MediaItem[] = [];
+  const seenPaths = new Set<string>();
   for (const season of orderedSeasons) {
-    flatEpisodes.push(...season.episodes);
+    for (const ep of season.episodes) {
+      if (!seenPaths.has(ep.file_path)) {
+        seenPaths.add(ep.file_path);
+        flatEpisodes.push(ep);
+      }
+    }
   }
 
   const idx = flatEpisodes.findIndex(
-    (ep) => ep.id === current.id || ep.file_path === current.file_path
+    (ep) =>
+      (identity.id != null && ep.id === identity.id) ||
+      ep.file_path === identity.filePath
   );
   if (idx === -1) return { previous: null, next: null };
   return {
     previous: idx > 0 ? flatEpisodes[idx - 1] : null,
     next: idx + 1 < flatEpisodes.length ? flatEpisodes[idx + 1] : null,
   };
+}
+
+function findAdjacentEpisodes(
+  library: LibraryPayload,
+  current: MediaItem
+): { previous: MediaItem | null; next: MediaItem | null } {
+  return findAdjacentEpisodesByIdentity(library, {
+    id: current.id,
+    filePath: current.file_path,
+    tmdbId: current.tmdb_id,
+    title: current.title,
+    isTv: current.media_type === "tv",
+  });
 }
 
 export const App: React.FC = () => {
@@ -412,15 +439,31 @@ export const App: React.FC = () => {
           activePlayback.title
         )
       : undefined;
+    const liveAdjacent = activePlayback.isTvEpisode
+      ? findAdjacentEpisodesByIdentity(library, {
+          id: activePlayback.mediaId,
+          filePath: activePlayback.filePath,
+          tmdbId: activePlayback.tmdbId,
+          title: activePlayback.title,
+          isTv: true,
+        })
+      : { previous: null, next: null };
     return (
       <PlayerOverlay
-        playback={
-          liveSeasons && liveSeasons.length > 0
-            ? { ...activePlayback, seasons: liveSeasons }
-            : activePlayback
-        }
-        onPlayNext={(nextItem) => {
-          handlePlayItem(nextItem, { fromStart: true });
+        playback={{
+          ...activePlayback,
+          previousEpisode: liveAdjacent.previous ?? activePlayback.previousEpisode,
+          nextEpisode: liveAdjacent.next ?? activePlayback.nextEpisode,
+          ...(liveSeasons && liveSeasons.length > 0 ? { seasons: liveSeasons } : {}),
+        }}
+        onPlayNext={(requestedNext) => {
+          // Always verify the immediate next episode after the currently playing one
+          // and start it from 0:00 even if it was previously watched or partially watched.
+          const verifiedNext = liveAdjacent.next ?? requestedNext;
+          if (!verifiedNext || verifiedNext.file_path === activePlayback.filePath) {
+            return;
+          }
+          handlePlayItem(verifiedNext, { fromStart: true });
           refreshData();
         }}
         onSelectEpisode={(episode) => {

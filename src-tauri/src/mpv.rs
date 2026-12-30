@@ -599,7 +599,8 @@ pub fn mpv_load_file(
         mpv.command(&["loadfile", &target, "replace", "0", &start_opt])
             .or_else(|_| mpv.command(&["loadfile", &target, "replace"]))?;
     } else {
-        mpv.command(&["loadfile", &target, "replace"])?;
+        mpv.command(&["loadfile", &target, "replace", "0", "start=+0"])
+            .or_else(|_| mpv.command(&["loadfile", &target, "replace"]))?;
     }
     let _ = mpv.set_property("pause", "no");
     Ok(())

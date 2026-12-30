@@ -163,6 +163,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   );
   const [buffering, setBuffering] = useState(true);
   const [videoReady, setVideoReady] = useState(false);
+  const [loadedFilePath, setLoadedFilePath] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -193,7 +194,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const hideTimerRef = useRef<number | null>(null);
   const timeRef = useRef(0);
   const durationRef = useRef(0);
-  const playingNextRef = useRef(false);
+  const loadedFilePathRef = useRef<string | null>(null);
+  const playingNextForPathRef = useRef<string | null>(null);
   const activeEpisodeRowRef = useRef<HTMLButtonElement | null>(null);
   const lastSmtcSyncRef = useRef<{ ts: number; pos: number; paused: boolean }>({
     ts: 0,
@@ -262,15 +264,18 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   }, []);
 
   const handleClose = useCallback(async () => {
+    const canSave =
+      loadedFilePathRef.current === playback.filePath &&
+      durationRef.current > 0;
+    const savePos = timeRef.current;
+    const saveDur = durationRef.current;
+    loadedFilePathRef.current = null;
+    setLoadedFilePath(null);
     setVideoReady(false);
     document.documentElement.classList.remove("vela-playing");
     try {
-      if (durationRef.current > 0) {
-        await savePlaybackProgress(
-          playback.filePath,
-          timeRef.current,
-          durationRef.current
-        );
+      if (canSave) {
+        await savePlaybackProgress(playback.filePath, savePos, saveDur);
       }
       const win = getCurrentWindow();
       if (await win.isFullscreen()) {
@@ -285,17 +290,45 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     }
   }, [onClose, playback.filePath]);
 
-  const handlePlayNext = useCallback(async () => {
-    if (!playback.nextEpisode || !onPlayNext || playingNextRef.current) return;
-    playingNextRef.current = true;
-    const total = durationRef.current > 0 ? durationRef.current : timeRef.current;
-    if (total > 0) {
-      await savePlaybackProgress(playback.filePath, total, total).catch(
-        () => {}
-      );
-    }
-    onPlayNext(playback.nextEpisode);
-  }, [onPlayNext, playback.filePath, playback.nextEpisode]);
+  const handlePlayNext = useCallback(
+    async (options?: { markWatched?: boolean }) => {
+      if (!playback.nextEpisode || !onPlayNext) return;
+      // Guard against stale renders or double triggers during episode transitions
+      if (loadedFilePathRef.current !== playback.filePath) return;
+      if (playingNextForPathRef.current === playback.filePath) return;
+      playingNextForPathRef.current = playback.filePath;
+
+      const currentPath = playback.filePath;
+      const targetNext = playback.nextEpisode;
+      const curPos = timeRef.current;
+      const curDur = durationRef.current;
+      const markWatched = Boolean(options?.markWatched);
+
+      // Reset playback/credits state synchronously before switching episodes so
+      // Episode N's end-of-file/countdown state can never fire again on Episode N+1.
+      loadedFilePathRef.current = null;
+      timeRef.current = 0;
+      durationRef.current = 0;
+      setLoadedFilePath(null);
+      setVideoReady(false);
+      setEofReached(false);
+      setUpNextCancelled(true);
+      setUpNextCountdown(UP_NEXT_COUNTDOWN_SECS);
+      setTimePos(0);
+      setDuration(0);
+
+      if (curDur > 0) {
+        const posToSave = markWatched ? curDur : curPos;
+        if (markWatched || posToSave > 2) {
+          await savePlaybackProgress(currentPath, posToSave, curDur).catch(
+            () => {}
+          );
+        }
+      }
+      onPlayNext(targetNext);
+    },
+    [onPlayNext, playback.filePath, playback.nextEpisode]
+  );
 
   const handleSelectEpisode = useCallback(
     async (episode: MediaItem) => {
@@ -306,12 +339,28 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
         return;
       }
       setOpenMenu(null);
-      if (durationRef.current > 0 && timeRef.current > 2) {
-        await savePlaybackProgress(
-          playback.filePath,
-          timeRef.current,
-          durationRef.current
-        ).catch(() => {});
+      const canSave =
+        loadedFilePathRef.current === playback.filePath &&
+        durationRef.current > 0 &&
+        timeRef.current > 2;
+      const savePos = timeRef.current;
+      const saveDur = durationRef.current;
+
+      loadedFilePathRef.current = null;
+      timeRef.current = 0;
+      durationRef.current = 0;
+      setLoadedFilePath(null);
+      setVideoReady(false);
+      setEofReached(false);
+      setUpNextCancelled(false);
+      setUpNextCountdown(UP_NEXT_COUNTDOWN_SECS);
+      setTimePos(0);
+      setDuration(0);
+
+      if (canSave) {
+        await savePlaybackProgress(playback.filePath, savePos, saveDur).catch(
+          () => {}
+        );
       }
       switchFn(episode);
     },
@@ -481,8 +530,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     playback.previousEpisode,
   ]);
 
+  const isCurrentFileReady =
+    videoReady && loadedFilePath === playback.filePath;
+
   useEffect(() => {
-    if (videoReady && !errorMsg) {
+    if (isCurrentFileReady && !errorMsg) {
       document.documentElement.classList.add("vela-playing");
     } else {
       document.documentElement.classList.remove("vela-playing");
@@ -490,7 +542,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     return () => {
       document.documentElement.classList.remove("vela-playing");
     };
-  }, [videoReady, errorMsg]);
+  }, [isCurrentFileReady, errorMsg]);
 
   useEffect(() => {
     let mounted = true;
@@ -680,8 +732,12 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     };
 
     async function boot() {
-      playingNextRef.current = false;
+      playingNextForPathRef.current = null;
+      loadedFilePathRef.current = null;
+      timeRef.current = playback.resumePosition ?? 0;
+      durationRef.current = 0;
       lastSmtcSyncRef.current = { ts: 0, pos: -1, paused: false };
+      setLoadedFilePath(null);
       setErrorMsg(null);
       setBuffering(true);
       setVideoReady(false);
@@ -778,6 +834,8 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
           if (!mounted || !loadDispatched) return;
           isFileLoaded = true;
           loadedAtMs = Date.now();
+          loadedFilePathRef.current = playback.filePath;
+          setLoadedFilePath(playback.filePath);
           firstTimeAfterLoad = null;
           attemptedAvNudge = false;
           setEofReached(false);
@@ -850,7 +908,12 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     scheduleHideControls();
 
     const saveInterval = window.setInterval(() => {
-      if (durationRef.current > 0 && timeRef.current > 2) {
+      if (
+        loadedFilePathRef.current === playback.filePath &&
+        hasRevealedVideo &&
+        durationRef.current > 0 &&
+        timeRef.current > 2
+      ) {
         savePlaybackProgress(
           playback.filePath,
           timeRef.current,
@@ -1113,7 +1176,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     label: string;
     targetTime: number;
   } | null>(() => {
-    if (!skipIntroEnabled || !videoReady || errorMsg || duration <= 0) {
+    if (!skipIntroEnabled || !isCurrentFileReady || errorMsg || duration <= 0) {
       return null;
     }
 
@@ -1349,7 +1412,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   const inCreditsZone = Boolean(
     playback.nextEpisode &&
       onPlayNext &&
-      videoReady &&
+      isCurrentFileReady &&
       !errorMsg &&
       duration > 0 &&
       (eofReached ||
@@ -1367,11 +1430,11 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
 
   // Countdown tick for Netflix-style Autoplay Next Episode
   useEffect(() => {
-    if (!showUpNextCard || !autoplayNext) return;
+    if (!isCurrentFileReady || !showUpNextCard || !autoplayNext) return;
     if (paused && !eofReached) return;
 
     if (upNextCountdown <= 0) {
-      handlePlayNext();
+      handlePlayNext({ markWatched: true });
       return;
     }
 
@@ -1383,6 +1446,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
     autoplayNext,
     eofReached,
     handlePlayNext,
+    isCurrentFileReady,
     paused,
     showUpNextCard,
     upNextCountdown,
@@ -1413,7 +1477,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
   return (
     <div
       className={`fixed inset-0 z-50 flex flex-col justify-between transition-colors duration-200 ${
-        videoReady && !errorMsg ? "bg-transparent" : "bg-vela-bg"
+        isCurrentFileReady && !errorMsg ? "bg-transparent" : "bg-vela-bg"
       } ${controlsVisible || showSubSearch ? "cursor-default" : "cursor-none"}`}
       onMouseMove={scheduleHideControls}
       onClick={() => {
@@ -1623,7 +1687,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               <div className="flex items-center gap-2 px-3.5 pb-3.5">
                 <button
                   type="button"
-                  onClick={handlePlayNext}
+                  onClick={() => handlePlayNext({ markWatched: true })}
                   className="flex-1 flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white hover:bg-zinc-200 text-zinc-950 text-[12px] font-semibold transition-colors"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
@@ -1773,7 +1837,7 @@ export const PlayerOverlay: React.FC<PlayerOverlayProps> = ({
               </button>
               {playback.nextEpisode && onPlayNext && (
                 <button
-                  onClick={handlePlayNext}
+                  onClick={() => handlePlayNext({ markWatched: inCreditsZone })}
                   className="p-2 rounded-full text-zinc-300 hover:text-white hover:bg-white/[0.08] transition-colors"
                   title={`Next Episode (Shift+N): ${
                     formatEpisodeCode(playback.nextEpisode) ?? ""
